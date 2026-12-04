@@ -40,6 +40,7 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -65,6 +66,8 @@ private val WING_STAGE_BG = Color(0xFF0A0B0F)
 private val WING_GLOW = Color(0xFFF3F6FF)
 private const val EGG_TAPS = 5
 private const val EGG_WINDOW_MS = 1_500L
+private const val REPO_DISPLAY = "github.com/NEETLee/zoom"
+private const val REPO_URL = "https://github.com/NEETLee/zoom"
 
 /**
  * 「我的」页底部版本号彩蛋：1.5 秒内连点 5 次点亮光之翼署名铭牌。
@@ -74,6 +77,7 @@ private const val EGG_WINDOW_MS = 1_500L
 internal fun CreditsFooter() {
     val c = ZoomTheme.colors
     val haptic = LocalHapticFeedback.current
+    val uriHandler = LocalUriHandler.current
     var taps by remember { mutableIntStateOf(0) }
     var lastTapAt by remember { mutableLongStateOf(0L) }
     var open by remember { mutableStateOf(false) }
@@ -87,44 +91,74 @@ internal fun CreditsFooter() {
 
     val left = EGG_TAPS - taps
     val label = when {
-        taps >= 3 && left > 0 -> "zoom v${BuildConfig.VERSION_NAME} · 再点 $left 下"
+        taps >= 3 && left > 0 -> "再点 $left 下"
         else -> "zoom v${BuildConfig.VERSION_NAME}"
     }
 
-    BasicText(
-        text = label,
+    Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-            ) {
-                val now = System.currentTimeMillis()
-                val next = if (now - lastTapAt <= EGG_WINDOW_MS) taps + 1 else 1
-                lastTapAt = now
-                if (next >= EGG_TAPS) {
-                    taps = 0
-                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                    open = true
-                } else {
-                    taps = next
-                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                }
-            }
             .padding(vertical = 22.dp),
-        style = ZoomType.caption.copy(
-            color = if (taps >= 3) c.ink else c.text3,
-            textAlign = TextAlign.Center,
-        ),
-    )
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        BasicText(
+            text = label,
+            modifier = Modifier
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                ) {
+                    val now = System.currentTimeMillis()
+                    val next = if (now - lastTapAt <= EGG_WINDOW_MS) taps + 1 else 1
+                    lastTapAt = now
+                    if (next >= EGG_TAPS) {
+                        taps = 0
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        open = true
+                    } else {
+                        taps = next
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    }
+                }
+                .padding(horizontal = 8.dp, vertical = 6.dp),
+            maxLines = 1,
+            style = ZoomType.caption.copy(
+                color = if (taps >= 3) c.ink else c.text3,
+            ),
+        )
+        BasicText(
+            text = "·",
+            modifier = Modifier.padding(horizontal = 4.dp),
+            style = ZoomType.caption.copy(color = c.text3.copy(alpha = 0.6f)),
+        )
+        BasicText(
+            text = REPO_DISPLAY,
+            modifier = Modifier
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                ) {
+                    runCatching { uriHandler.openUri(REPO_URL) }
+                }
+                .padding(horizontal = 8.dp, vertical = 6.dp),
+            maxLines = 1,
+            style = ZoomType.caption.copy(
+                color = c.text3,
+            ),
+        )
+    }
 
     if (open) {
-        CreditsDialog(onDismiss = { open = false })
+        CreditsDialog(
+            onOpenRepo = { runCatching { uriHandler.openUri(REPO_URL) } },
+            onDismiss = { open = false },
+        )
     }
 }
 
 @Composable
-private fun CreditsDialog(onDismiss: () -> Unit) {
+private fun CreditsDialog(onOpenRepo: () -> Unit, onDismiss: () -> Unit) {
     val c = ZoomTheme.colors
     var replay by remember { mutableIntStateOf(0) }
 
@@ -166,8 +200,8 @@ private fun CreditsDialog(onDismiss: () -> Unit) {
 
             Spacer(Modifier.height(4.dp))
             BasicText(
-                "快人一步，尽在掌控",
-                style = ZoomType.subhead.copy(color = c.text2),
+                "Feel alive.",
+                style = ZoomType.subhead.copy(color = c.text2, letterSpacing = 0.5.sp),
             )
 
             Spacer(Modifier.height(16.dp))
@@ -183,6 +217,8 @@ private fun CreditsDialog(onDismiss: () -> Unit) {
                 CreditRow(role = "发起与实车打磨", name = "robert.lee")
                 Box(Modifier.fillMaxWidth().height(1.dp).background(c.line))
                 CreditRow(role = "协创伙伴", name = "Claude · Antigravity")
+                Box(Modifier.fillMaxWidth().height(1.dp).background(c.line))
+                CreditRow(role = "开源主页", name = REPO_DISPLAY, onClick = onOpenRepo)
             }
 
             Spacer(Modifier.height(12.dp))
@@ -203,17 +239,32 @@ private fun CreditsDialog(onDismiss: () -> Unit) {
 }
 
 @Composable
-private fun CreditRow(role: String, name: String) {
+private fun CreditRow(role: String, name: String, onClick: (() -> Unit)? = null) {
     val c = ZoomTheme.colors
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(
+                if (onClick != null) {
+                    Modifier.clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = onClick,
+                    )
+                } else {
+                    Modifier
+                },
+            ),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
         BasicText(role, style = ZoomType.caption.copy(color = c.text2))
         BasicText(
             name,
-            style = ZoomType.subhead.copy(color = c.text, fontWeight = FontWeight.SemiBold),
+            style = ZoomType.subhead.copy(
+                color = if (onClick != null) c.ink else c.text,
+                fontWeight = FontWeight.SemiBold,
+            ),
         )
     }
 }

@@ -187,8 +187,8 @@ private fun LoginHeader(onLogo: () -> Unit, modifier: Modifier = Modifier) {
         )
         Spacer(Modifier.height(10.dp))
         BasicText(
-            "人未至，车已备",
-            style = ZoomType.subhead.copy(color = c.text2, letterSpacing = 1.4.sp),
+            "Soul of motion.",
+            style = ZoomType.subhead.copy(color = c.text2, letterSpacing = 0.6.sp),
         )
     }
 }
