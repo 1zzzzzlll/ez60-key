@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Android 12+ 的备份白名单。用 include 而不是 exclude：默认什么都不备份，
+  只有这里列出来的才走出设备，这样以后新增存储不会因为忘了排除而泄出去。
+
+  刻意不列的：
+  - zoom_session / zoom_session_plain：控车 token
+  - zoom_ble_key / zoom_ble_key_plain：数字钥匙材料
+    这两套是 EncryptedSharedPreferences，主密钥在 Keystore 里不会跟着备份走，
+    搬过去也解不开，只会得到一堆解不开的密文；而且不该让它们离开这台设备。
+  - zoom_widget：车况缓存，下次轮询就重建。
+
+  zoom_pile 里有家充桩配对码，只给同意的换机迁移（device-transfer），不进云备份。
+-->
+<data-extraction-rules>
+    <cloud-backup>
+        <include domain="sharedpref" path="zoom_ui.xml" />
+        <include domain="sharedpref" path="zoom_alerts.xml" />
+        <include domain="sharedpref" path="zoom_scenes.xml" />
+        <include domain="sharedpref" path="zoom_trips.xml" />
+    </cloud-backup>
+    <device-transfer>
+        <include domain="sharedpref" path="zoom_ui.xml" />
+        <include domain="sharedpref" path="zoom_alerts.xml" />
+        <include domain="sharedpref" path="zoom_pile.xml" />
+        <include domain="sharedpref" path="zoom_scenes.xml" />
+        <include domain="sharedpref" path="zoom_trips.xml" />
+    </device-transfer>
+</data-extraction-rules>

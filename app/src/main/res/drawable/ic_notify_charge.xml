@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- mingcute:charging-pile-line，由 scripts/gen_icons.py 生成 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:pathData="M3 20 h12 M4 20 V5 a1 1 0 0 1 1 -1 h8 a1 1 0 0 1 1 1 v15 m0 -7 h2 a1 1 0 0 1 1 1 v2.5 a1.5 1.5 0 0 0 3 0 v-6.086 a1 1 0 0 0 -0.293 -0.707 L17 7 m0.75 0.75 L17 8.5 M9 8 l-2 4 h4 l-2 4"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="2"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+</vector>

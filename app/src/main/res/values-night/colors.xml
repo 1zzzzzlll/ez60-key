@@ -1,0 +1,8 @@
+<resources>
+    <color name="wg_bg">@color/wg_bg_dark</color>
+    <color name="wg_stroke">@color/wg_stroke_dark</color>
+    <color name="wg_well">@color/wg_well_dark</color>
+    <color name="wg_text">@color/wg_text_dark</color>
+    <color name="wg_text2">@color/wg_text2_dark</color>
+    <color name="wg_text3">@color/wg_text3_dark</color>
+</resources>

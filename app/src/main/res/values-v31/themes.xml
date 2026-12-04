@@ -1,0 +1,6 @@
+<resources>
+    <style name="Theme.Zoom" parent="Base.Theme.Zoom">
+        <item name="android:windowSplashScreenBackground">@color/ic_launcher_bg</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/ic_launcher_fg</item>
+    </style>
+</resources>

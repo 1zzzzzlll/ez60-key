@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- mingcute:horn-2-line，由 scripts/gen_icons.py 生成 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:pathData="m9 15 l-0.572 1.334 a1 1 0 0 0 0.603 1.343 l5.096 1.699 a1 1 0 0 0 1.236 -0.555 L16 17.333 M7 9.01 v4.98 m13 -2.49 c0 -2.87 -0.407 -4.722 -0.701 -5.688 c-0.145 -0.476 -0.65 -0.695 -1.122 -0.538 l-10.86 3.62 a1 1 0 0 1 -0.633 0 L5.316 8.44 A1 1 0 0 0 4 9.387 v4.226 a1 1 0 0 0 1.316 0.948 l1.368 -0.456 a1 1 0 0 1 0.632 0 l10.861 3.62 c0.472 0.158 0.977 -0.06 1.122 -0.537 c0.294 -0.966 0.701 -2.819 0.701 -5.688 Z"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="2"
+        android:strokeLineJoin="round" />
+</vector>

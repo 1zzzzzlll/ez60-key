@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- mingcute:calendar-line，由 scripts/gen_icons.py 生成 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:pathData="M17 4 a1 1 0 1 0 -2 0 Z m-2 2 a1 1 0 1 0 2 0 Z M9 4 a1 1 0 0 0 -2 0 Z M7 6 a1 1 0 0 0 2 0 Z M5 6 v1 h14 V5 H5 Z m15 1 h-1 v12 h2 V7 Z m-1 13 v-1 H5 v2 h14 Z M4 19 h1 V7 H3 v12 Z m0 -8 v1 h16 v-2 H4 Z m12 -7 h-1 v2 h2 V4 Z M8 4 H7 v2 h2 V4 Z M5 20 v-1 H3 a2 2 0 0 0 2 2 Z m15 -1 h-1 v2 a2 2 0 0 0 2 -2 Z M19 6 v1 h2 a2 2 0 0 0 -2 -2 Z M5 6 V5 a2 2 0 0 0 -2 2 h2 Z"
+        android:fillColor="#FFFFFFFF" />
+</vector>

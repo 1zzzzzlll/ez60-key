@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Android 11 及以下走这份（fullBackupContent）。这里分不清云备份和换机迁移，
+  所以按更严的那档来：家充桩配对码不列入。名单口径见 data_extraction_rules.xml。
+-->
+<full-backup-content>
+    <include domain="sharedpref" path="zoom_ui.xml" />
+    <include domain="sharedpref" path="zoom_alerts.xml" />
+    <include domain="sharedpref" path="zoom_scenes.xml" />
+    <include domain="sharedpref" path="zoom_trips.xml" />
+</full-backup-content>
