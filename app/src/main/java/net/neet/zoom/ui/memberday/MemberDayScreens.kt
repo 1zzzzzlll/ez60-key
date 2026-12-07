@@ -43,7 +43,6 @@ import net.neet.zoom.core.designsystem.icon.ZoomIcons
 import net.neet.zoom.core.designsystem.theme.ZoomTheme
 import net.neet.zoom.core.designsystem.theme.ZoomType
 import net.neet.zoom.core.model.MemberDayItem
-import net.neet.zoom.core.model.MemberDayWatch
 import net.neet.zoom.ui.util.RemoteImage
 
 @Composable
@@ -306,36 +305,4 @@ private fun StatusPill(item: MemberDayItem) {
         else -> "活动" to PillKind.Neutral
     }
     ZoomPill(text, kind)
-}
-
-@Composable
-fun MemberDayOfferDialog(
-    watch: MemberDayWatch,
-    onLook: () -> Unit,
-    onLater: () -> Unit,
-) {
-    val c = ZoomTheme.colors
-    val body = if (watch.canEnter && !watch.entered) {
-        "打开就能报名，别错过这一期。"
-    } else {
-        "活动已经上架，报名开始后再来填表。"
-    }
-    ZoomDialog(onDismiss = onLater) {
-        BasicText("会员日", style = ZoomType.headline.copy(color = c.text))
-        Spacer(Modifier.height(6.dp))
-        BasicText(
-            watch.alertLine,
-            style = ZoomType.body.copy(color = c.text, fontWeight = FontWeight.SemiBold),
-        )
-        Spacer(Modifier.height(8.dp))
-        BasicText(body, style = ZoomType.subhead.copy(color = c.text2))
-        if (watch.title.isNotBlank() && watch.title != watch.alertLine) {
-            Spacer(Modifier.height(8.dp))
-            BasicText(watch.title, style = ZoomType.subhead.copy(color = c.text3))
-        }
-        Spacer(Modifier.height(16.dp))
-        ZoomButton("去看看", onClick = onLook, modifier = Modifier.fillMaxWidth())
-        Spacer(Modifier.height(8.dp))
-        ZoomButton("稍后", onClick = onLater, modifier = Modifier.fillMaxWidth(), style = ZoomButtonStyle.Quiet)
-    }
 }

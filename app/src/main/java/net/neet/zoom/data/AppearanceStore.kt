@@ -62,7 +62,7 @@ class AppearanceStore @Inject constructor(
         prefs.edit().putInt("sentry_lv", lv.coerceIn(0, 2)).apply()
     }
 
-    /** 发现新一期会员日时，App 内弹窗和后台系统通知都看这一个开关。 */
+    /** 发现新一期会员日时，后台系统通知看这一个开关。 */
     fun memberDayNotify(): Boolean = prefs.getBoolean("member_day_notify", true)
 
     fun setMemberDayNotify(on: Boolean) {

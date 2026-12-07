@@ -50,7 +50,7 @@ fun NotifyScreen(
                     }
                     ZoomListRow(
                         "新会员日",
-                        "新一期上架或开放报名时弹窗并发通知",
+                        "新一期上架或开放报名时发送通知",
                         showChevron = false,
                         trailing = {
                             ZoomSwitch(memberDayNotify) { onMemberDayNotify(!memberDayNotify) }

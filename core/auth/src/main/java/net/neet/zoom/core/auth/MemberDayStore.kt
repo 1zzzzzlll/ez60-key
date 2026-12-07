@@ -25,14 +25,6 @@ class MemberDayStore @Inject constructor(
         return known > 0 && period > known && item.enrollPending
     }
 
-    fun wouldOffer(item: MemberDayItem): Boolean {
-        val period = item.period ?: return false
-        if (offerToken(item) == prefs.getString(IN_APP_SEEN, "").orEmpty()) return false
-        if (item.canEnter && !item.entered) return true
-        val known = _state.value.period
-        return known > 0 && period > known && item.enrollPending
-    }
-
     fun record(item: MemberDayItem) {
         val period = item.period ?: return
         prefs.edit()
@@ -61,11 +53,6 @@ class MemberDayStore @Inject constructor(
         }
     }
 
-    fun markOffered(watch: MemberDayWatch) {
-        if (watch.id.isBlank()) return
-        prefs.edit().putString(IN_APP_SEEN, offerToken(watch)).apply()
-    }
-
     private fun read(): MemberDayWatch {
         val period = prefs.getInt(PERIOD, 0)
         if (period <= 0) return MemberDayWatch()
@@ -89,30 +76,5 @@ class MemberDayStore @Inject constructor(
         const val PENDING = "pending"
         const val ENDED = "ended"
         const val NOTIFIED_OPEN = "notified_open_id"
-        const val IN_APP_SEEN = "in_app_seen"
     }
-}
-
-private fun offerToken(item: MemberDayItem): String = offerToken(
-    id = item.id,
-    canEnter = item.canEnter,
-    entered = item.entered,
-    enrollPending = item.enrollPending,
-)
-
-private fun offerToken(watch: MemberDayWatch): String = offerToken(
-    id = watch.id,
-    canEnter = watch.canEnter,
-    entered = watch.entered,
-    enrollPending = watch.enrollPending,
-)
-
-/** 未开始和开抢是两档，看过「已上架」之后开抢还要再弹一次。 */
-private fun offerToken(id: String, canEnter: Boolean, entered: Boolean, enrollPending: Boolean): String {
-    val stage = when {
-        canEnter && !entered -> "open"
-        enrollPending -> "pending"
-        else -> "other"
-    }
-    return "$id:$stage"
 }

@@ -14,7 +14,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import net.neet.zoom.BuildConfig
 import net.neet.zoom.core.auth.AuthRepository
 import net.neet.zoom.core.auth.MemberDayRepository
 import net.neet.zoom.core.auth.PointsRepository
@@ -101,7 +100,6 @@ data class AppUiState(
     /** 品牌积分余额，没拉到过就是 null，界面不显示。 */
     val points: Long? = null,
     val memberDay: MemberDayWatch = MemberDayWatch(),
-    val memberDayOffer: MemberDayWatch? = null,
     val memberDayNotify: Boolean = true,
     val vehicles: List<MemberVehicle> = emptyList(),
     val vehiclesLoading: Boolean = false,
@@ -408,39 +406,26 @@ class AppViewModel @Inject constructor(
         }
     }
 
-    /** 回前台看一眼有没有新的会员日。有新的就弹窗，不靠 toast。 */
+    /** 回前台看一眼有没有新的会员日，有新的就发通知栏提醒。 */
     fun pokeMemberDay() {
         val notify = _state.value.memberDayNotify
-        if (BuildConfig.DEBUG) {
-            if (notify) _state.update { it.copy(memberDayOffer = debugMemberDayOffer(it.memberDay)) }
-            return
-        }
         if (_state.value.session?.loggedIn != true) return
         if (memberDayJob?.isActive == true) return
         // 关了提醒也照常探一次：「我的」页那行「第 N 期可报名」靠它更新。
         memberDayJob = viewModelScope.launch {
             val r = memberDay.probe()
-            if (r is Outcome.Ok && (r.value.watch.entered || r.value.watch.enrollEnded)) memberDayNotifier.withdraw()
-            if (!notify || r !is Outcome.Ok) return@launch
-            if (r.value.offer) {
-                _state.update { it.copy(memberDayOffer = r.value.watch) }
-            } else if (r.value.alert) {
-                memberDayNotifier.send(r.value.watch)
-            }
+            if (r !is Outcome.Ok) return@launch
+            val watch = r.value.watch
+            if (watch.entered || watch.enrollEnded) memberDayNotifier.withdraw()
+            if (notify && r.value.alert) memberDayNotifier.send(watch)
         }
     }
 
     fun setMemberDayNotify(on: Boolean) {
         appearanceStore.setMemberDayNotify(on)
         if (!on) memberDayNotifier.withdraw()
-        _state.update { it.copy(memberDayNotify = on, memberDayOffer = if (on) it.memberDayOffer else null) }
+        _state.update { it.copy(memberDayNotify = on) }
         toast(if (on) "有新一期会员日时会提醒你" else "已关闭会员日提醒")
-    }
-
-    fun dismissMemberDayOffer() {
-        val offer = _state.value.memberDayOffer ?: return
-        memberDay.dismissOffer(offer)
-        _state.update { it.copy(memberDayOffer = null) }
     }
 
     fun stopDigitalKey() {
@@ -486,7 +471,6 @@ class AppViewModel @Inject constructor(
             pushWidgetSnapshot(appContext, WidgetSnapshot.Data())
         }
         ManualWebHolder.release()
-        _state.update { it.copy(memberDayOffer = null) }
         toast("已退出登录")
     }
 
@@ -878,18 +862,4 @@ class AppViewModel @Inject constructor(
         /** GATT 掉线后等多久还没连上，就按走远自动锁来显示。短于监督超时，避开中距离假掉线。 */
         private const val WALK_AWAY_LOCK_MS = 5_000L
     }
-}
-
-private fun debugMemberDayOffer(watch: MemberDayWatch): MemberDayWatch {
-    val base = watch.takeIf { it.period > 0 } ?: MemberDayWatch(
-        period = 17,
-        id = "preview",
-        title = "悦马星空会员日丨第17期",
-    )
-    return base.copy(
-        canEnter = true,
-        entered = false,
-        enrollPending = false,
-        enrollEnded = false,
-    )
 }

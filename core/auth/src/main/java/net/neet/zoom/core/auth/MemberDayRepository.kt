@@ -15,7 +15,6 @@ import net.neet.zoom.core.common.Outcome
 import net.neet.zoom.core.model.EnrollField
 import net.neet.zoom.core.model.MemberDayItem
 import net.neet.zoom.core.model.MemberDayProbe
-import net.neet.zoom.core.model.MemberDayWatch
 import net.neet.zoom.core.model.Session
 import net.neet.zoom.core.network.client.CommunityClient
 import net.neet.zoom.core.network.json.IovJson
@@ -57,14 +56,11 @@ class MemberDayRepository @Inject constructor(
             is Outcome.Err -> seed
         }
         val alert = store.wouldAlert(live)
-        val offer = store.wouldOffer(live)
         store.record(live)
         if (alert) store.markAlerted(live)
-        Diag.i("member-day", "latest ${live.period} enter=${live.canEnter} alert=$alert offer=$offer")
-        return Outcome.Ok(MemberDayProbe(store.state.value, alert, offer))
+        Diag.i("member-day", "latest ${live.period} enter=${live.canEnter} alert=$alert")
+        return Outcome.Ok(MemberDayProbe(store.state.value, alert))
     }
-
-    fun dismissOffer(watch: MemberDayWatch) = store.markOffered(watch)
 
     suspend fun list(): Outcome<List<MemberDayItem>> {
         val r = community.get(

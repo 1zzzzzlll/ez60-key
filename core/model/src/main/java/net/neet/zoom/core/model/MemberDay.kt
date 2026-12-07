@@ -76,8 +76,6 @@ data class MemberDayWatch(
 data class MemberDayProbe(
     val watch: MemberDayWatch,
     val alert: Boolean = false,
-    /** App 在前台时弹窗，跟系统通知分开记，关掉通知栏也还能看到。 */
-    val offer: Boolean = false,
 )
 
 data class EnrollField(

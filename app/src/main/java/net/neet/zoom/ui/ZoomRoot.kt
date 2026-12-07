@@ -40,7 +40,6 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import net.neet.zoom.BuildConfig
 import net.neet.zoom.MainActivity
 import net.neet.zoom.core.blekey.BleLinkState
 import net.neet.zoom.core.common.Diag
@@ -70,7 +69,6 @@ import net.neet.zoom.ui.memberday.MemberDayDetailScreen
 import net.neet.zoom.ui.memberday.MemberDayDetailViewModel
 import net.neet.zoom.ui.memberday.MemberDayListScreen
 import net.neet.zoom.ui.memberday.MemberDayListViewModel
-import net.neet.zoom.ui.memberday.MemberDayOfferDialog
 import net.neet.zoom.ui.misc.NotifyScreen
 import net.neet.zoom.ui.nav.NavMotion
 import net.neet.zoom.ui.nav.Route
@@ -110,7 +108,7 @@ fun ZoomRoot(
     LaunchedEffect(loggedIn) {
         if (loggedIn && nav.current is Route.Login) nav.loginDone()
         if (!loggedIn && nav.current !is Route.Login) nav.logout()
-        if (loggedIn || BuildConfig.DEBUG) appVm.pokeMemberDay()
+        if (loggedIn) appVm.pokeMemberDay()
     }
     LaunchedEffect(openShortcut, loggedIn) {
         val action = openShortcut ?: return@LaunchedEffect
@@ -152,8 +150,7 @@ fun ZoomRoot(
         SideEffect {
             if (mainTab != null) lastMainTab = mainTab
         }
-        val overlayOpen = app.sheet != null || app.pinPending != null || widgetPicker ||
-            ((loggedIn || BuildConfig.DEBUG) && app.memberDayOffer != null)
+        val overlayOpen = app.sheet != null || app.pinPending != null || widgetPicker
         val onRootTab = route is Route.Main && route.tab == Tab.Car
         CompositionLocalProvider(LocalZoomOverlay provides overlays) {
         BackHandler(enabled = !overlayOpen && (nav.hasBack || (route is Route.Main && !onRootTab))) {
@@ -522,19 +519,6 @@ fun ZoomRoot(
             }
             if (widgetPicker) {
                 WidgetPickerDialog(onDismiss = { widgetPicker = false })
-            }
-            val offer = app.memberDayOffer
-            if ((loggedIn || BuildConfig.DEBUG) && offer != null && app.pinPending == null && app.sheet == null && !widgetPicker) {
-                MemberDayOfferDialog(
-                    watch = offer,
-                    onLook = {
-                        val id = offer.id
-                        appVm.dismissMemberDayOffer()
-                        if (id.isNotBlank()) nav.go(Route.MemberDayDetail(id))
-                        else nav.go(Route.MemberDay)
-                    },
-                    onLater = appVm::dismissMemberDayOffer,
-                )
             }
             ZoomOverlayLayer(overlays)
         }
