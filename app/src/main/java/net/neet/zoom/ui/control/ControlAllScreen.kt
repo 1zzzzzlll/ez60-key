@@ -53,6 +53,7 @@ import net.neet.zoom.core.designsystem.component.ZoomCard
 import net.neet.zoom.core.designsystem.component.ZoomIcon
 import net.neet.zoom.core.designsystem.component.ZoomNavBar
 import net.neet.zoom.core.designsystem.component.ZoomSection
+import net.neet.zoom.core.designsystem.component.zoomPanePadding
 import net.neet.zoom.core.designsystem.component.zoomPress
 import net.neet.zoom.core.designsystem.component.zoomSurface
 import net.neet.zoom.core.designsystem.icon.ZoomIcons
@@ -88,7 +89,7 @@ fun ControlAllScreen(
 ) {
     Column(Modifier.fillMaxSize()) {
         ZoomNavBar("全部车控", onBack)
-        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp, 8.dp, 16.dp, 28.dp)) {
+        LazyColumn(Modifier.fillMaxSize(), contentPadding = zoomPanePadding(tabs = false)) {
             item { Overview(vehicle) }
             item { ZoomSection("车门") }
             item { LockCard(vehicle, onToggleLock) }

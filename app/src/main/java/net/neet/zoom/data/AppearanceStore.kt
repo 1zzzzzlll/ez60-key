@@ -7,7 +7,12 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import net.neet.zoom.core.model.Appearance
 import net.neet.zoom.core.model.ChargePlan
+import net.neet.zoom.core.model.CornerStyle
+import net.neet.zoom.core.model.HomeModule
+import net.neet.zoom.core.model.LauncherIcon
 import net.neet.zoom.core.model.PaintId
+import net.neet.zoom.core.model.QuickButtons
+import net.neet.zoom.core.model.TechTheme
 import net.neet.zoom.core.model.ThemeMode
 import net.neet.zoom.core.model.WidgetButton
 import net.neet.zoom.widget.refreshWidgets
@@ -28,10 +33,64 @@ class AppearanceStore @Inject constructor(
         refreshWidgets(context, _state.value)
     }
 
+    fun setTechTheme(theme: TechTheme) {
+        prefs.edit().putString("tech_theme", theme.id).apply()
+        _state.value = _state.value.copy(techTheme = theme)
+        refreshWidgets(context, _state.value)
+    }
+
+    fun setTechIntensity(level: Int) {
+        val clamped = level.coerceIn(0, 3)
+        prefs.edit().putInt("tech_intensity", clamped).apply()
+        _state.value = _state.value.copy(techIntensity = clamped)
+        refreshWidgets(context, _state.value)
+    }
+
+    fun setUiScale(scale: Float) {
+        val clamped = scale.coerceIn(0.88f, 1.24f)
+        prefs.edit().putFloat("ui_scale", clamped).apply()
+        _state.value = _state.value.copy(uiScale = clamped)
+    }
+
+    fun setFontScale(scale: Float) {
+        val clamped = scale.coerceIn(0.85f, 1.30f)
+        prefs.edit().putFloat("font_scale", clamped).apply()
+        _state.value = _state.value.copy(fontScale = clamped)
+    }
+
+    fun setIconScale(scale: Float) {
+        val clamped = scale.coerceIn(0.85f, 1.45f)
+        prefs.edit().putFloat("icon_scale", clamped).apply()
+        _state.value = _state.value.copy(iconScale = clamped)
+    }
+
+    fun setCornerStyle(corner: CornerStyle) {
+        prefs.edit().putString("corner_style", corner.id).apply()
+        _state.value = _state.value.copy(cornerStyle = corner)
+    }
+
     fun setPaint(id: PaintId) {
         prefs.edit().putString("paint", id.asset).apply()
         _state.value = _state.value.copy(paint = id)
         refreshWidgets(context, _state.value)
+    }
+
+    fun setLauncherIcon(icon: LauncherIcon) {
+        prefs.edit().putString("launcher_icon", icon.id).apply()
+        _state.value = _state.value.copy(launcherIcon = icon)
+        applyLauncherIcon(context, icon)
+    }
+
+    fun setHomeModules(modules: List<HomeModule>) {
+        val normalized = HomeModule.normalize(modules)
+        prefs.edit().putString("home_modules", HomeModule.serializeList(normalized)).apply()
+        _state.value = _state.value.copy(homeModules = normalized)
+    }
+
+    fun setQuickButtons(buttons: List<WidgetButton>) {
+        val normalized = QuickButtons.normalize(buttons)
+        prefs.edit().putString("quick_buttons", QuickButtons.serializeList(normalized)).apply()
+        _state.value = _state.value.copy(quickButtons = normalized)
     }
 
     fun setWidgetButtons(buttons: List<WidgetButton>) {
@@ -39,6 +98,30 @@ class AppearanceStore @Inject constructor(
         prefs.edit().putString("widget_buttons", WidgetButton.serializeList(normalized)).apply()
         _state.value = _state.value.copy(widgetButtons = normalized)
         refreshWidgets(context, _state.value)
+    }
+
+    fun resetDefaults() {
+        val prevLauncher = _state.value.launcherIcon
+        val def = Appearance()
+        prefs.edit()
+            .putString("theme_mode", def.themeMode.name)
+            .putString("tech_theme", def.techTheme.id)
+            .putInt("tech_intensity", def.techIntensity)
+            .putFloat("ui_scale", def.uiScale)
+            .putFloat("font_scale", def.fontScale)
+            .putFloat("icon_scale", def.iconScale)
+            .putString("corner_style", def.cornerStyle.id)
+            .putString("paint", def.paint.asset)
+            .putString("launcher_icon", def.launcherIcon.id)
+            .putString("home_modules", HomeModule.serializeList(def.homeModules))
+            .putString("quick_buttons", QuickButtons.serializeList(def.quickButtons))
+            .putString("widget_buttons", WidgetButton.serializeList(def.widgetButtons))
+            .apply()
+        _state.value = def
+        if (prevLauncher != def.launcherIcon) {
+            applyLauncherIcon(context, def.launcherIcon)
+        }
+        refreshWidgets(context, def)
     }
 
     private fun nickKey(vin: String?): String {
@@ -105,7 +188,16 @@ class AppearanceStore @Inject constructor(
         }
         return Appearance(
             themeMode = theme,
+            techTheme = TechTheme.fromId(prefs.getString("tech_theme", TechTheme.Cyber.id)),
+            techIntensity = prefs.getInt("tech_intensity", 2).coerceIn(0, 3),
+            uiScale = prefs.getFloat("ui_scale", 1.0f).coerceIn(0.88f, 1.24f),
+            fontScale = prefs.getFloat("font_scale", 1.0f).coerceIn(0.85f, 1.30f),
+            iconScale = prefs.getFloat("icon_scale", 1.15f).coerceIn(0.85f, 1.45f),
+            cornerStyle = CornerStyle.fromId(prefs.getString("corner_style", CornerStyle.Tech.id)),
             paint = PaintId.fromId(prefs.getString("paint", PaintId.RedBt.asset)),
+            launcherIcon = LauncherIcon.fromId(prefs.getString("launcher_icon", LauncherIcon.Cyan.id)),
+            homeModules = HomeModule.parseList(prefs.getString("home_modules", null)),
+            quickButtons = QuickButtons.parseList(prefs.getString("quick_buttons", null)),
             widgetButtons = WidgetButton.parseList(prefs.getString("widget_buttons", null)),
         )
     }

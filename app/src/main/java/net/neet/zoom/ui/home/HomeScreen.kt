@@ -23,17 +23,20 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -52,6 +55,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -63,12 +67,14 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -77,8 +83,11 @@ import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.SpanStyle
@@ -92,14 +101,10 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 import net.neet.zoom.core.blekey.BleLinkState
-import net.neet.zoom.core.designsystem.component.ZoomBottomSheet
-import net.neet.zoom.core.designsystem.component.ZoomButton
-import net.neet.zoom.core.designsystem.component.ZoomButtonStyle
 import net.neet.zoom.core.designsystem.component.ZoomIcon
-import net.neet.zoom.core.designsystem.component.ZoomIconButton
 import net.neet.zoom.core.designsystem.component.ZoomPullRefresh
 import net.neet.zoom.core.designsystem.component.ZoomSwitch
 import net.neet.zoom.core.designsystem.component.zoomPanePadding
@@ -112,19 +117,71 @@ import net.neet.zoom.core.designsystem.theme.ZoomNumFamily
 import net.neet.zoom.core.designsystem.theme.ZoomTheme
 import net.neet.zoom.core.designsystem.theme.ZoomType
 import net.neet.zoom.core.designsystem.theme.num
-import net.neet.zoom.core.model.ConfirmLevel
+import net.neet.zoom.core.model.Appearance
 import net.neet.zoom.core.model.ControlCmd
 import net.neet.zoom.core.model.ControlRequest
+import net.neet.zoom.core.model.HomeModule
 import net.neet.zoom.core.model.HudState
 import net.neet.zoom.core.model.PaintId
+import net.neet.zoom.core.model.QuickButtons
 import net.neet.zoom.core.model.Session
 import net.neet.zoom.core.model.VehicleSnapshot
+import net.neet.zoom.core.model.WidgetButton
 import net.neet.zoom.core.model.applyControl
-import net.neet.zoom.core.model.confirmVia
+import net.neet.zoom.ui.paint.PaintSwatch
 import net.neet.zoom.ui.res.carDrawable
 import java.util.Locale
+import kotlin.math.PI
+import kotlin.math.sin
 
-private enum class Quick { Lock, Ac, Window, Trunk, Find, Sentry }
+private enum class QuickKey {
+    Lock, Ac, Window, Slit, Trunk, Sunroof, Sentry, Find, Flash, Whistle, FrontDefrost, RearDefrost, ChargeGun
+}
+
+private fun WidgetButton.toQuickKey(): QuickKey = when (this) {
+    WidgetButton.LockToggle -> QuickKey.Lock
+    WidgetButton.AirToggle -> QuickKey.Ac
+    WidgetButton.FindCar -> QuickKey.Find
+    WidgetButton.FlashLight -> QuickKey.Flash
+    WidgetButton.Whistle -> QuickKey.Whistle
+    WidgetButton.WindowToggle -> QuickKey.Window
+    WidgetButton.WindowSlit -> QuickKey.Slit
+    WidgetButton.TrunkToggle -> QuickKey.Trunk
+    WidgetButton.SunroofToggle -> QuickKey.Sunroof
+    WidgetButton.SentryToggle -> QuickKey.Sentry
+    WidgetButton.FrontDefrost -> QuickKey.FrontDefrost
+    WidgetButton.RearDefrost -> QuickKey.RearDefrost
+    WidgetButton.UnlockChargeGun -> QuickKey.ChargeGun
+}
+
+private sealed interface BentoRowSpec {
+    data object FullQuick : BentoRowSpec
+    data class PairRow(val items: List<HomeModule>) : BentoRowSpec
+}
+
+private fun buildBentoRows(modules: List<HomeModule>): List<BentoRowSpec> {
+    val rows = mutableListOf<BentoRowSpec>()
+    val pending = mutableListOf<HomeModule>()
+    for (mod in modules) {
+        if (mod == HomeModule.Quick) {
+            if (pending.isNotEmpty()) {
+                rows.add(BentoRowSpec.PairRow(pending.toList()))
+                pending.clear()
+            }
+            rows.add(BentoRowSpec.FullQuick)
+        } else {
+            pending.add(mod)
+            if (pending.size == 2) {
+                rows.add(BentoRowSpec.PairRow(pending.toList()))
+                pending.clear()
+            }
+        }
+    }
+    if (pending.isNotEmpty()) {
+        rows.add(BentoRowSpec.PairRow(pending.toList()))
+    }
+    return rows
+}
 
 @Composable
 fun HomeScreen(
@@ -134,11 +191,11 @@ fun HomeScreen(
     paint: PaintId,
     ble: BleLinkState,
     bleKeyReady: Boolean = false,
-    /** 蓝牙 RKE 可用。为真时高风险控车的确认降级成单击，见 [ControlCmd.confirmVia]。 */
     bleRke: Boolean = false,
     hud: HudState = HudState(),
-    /** PIN 键盘开着：指令还没真正发出去，按钮要继续转圈等它。 */
     pinOpen: Boolean = false,
+    appearance: Appearance = Appearance(),
+    hasAlerts: Boolean = false,
     onBell: () -> Unit,
     onAll: () -> Unit,
     onClimate: () -> Unit,
@@ -146,25 +203,29 @@ fun HomeScreen(
     onGuard: () -> Unit,
     onHealth: () -> Unit,
     onCmd: (ControlCmd) -> Unit,
-    /** 锁钮是按显示态取反的，交给 AppViewModel 先核对显示态还准不准。 */
+    onCmdArgs: (ControlCmd, Map<String, String>) -> Unit = { cmd, _ -> onCmd(cmd) },
     onLockToggle: (ControlCmd) -> Unit = onCmd,
     onSentry: (Boolean) -> Unit = {},
     onNav: () -> Unit,
     onPaint: () -> Unit,
+    onReorderModules: (List<HomeModule>) -> Unit = {},
+    onReorderQuick: (List<WidgetButton>) -> Unit = {},
+    onEditQuick: () -> Unit = {},
     refreshing: Boolean = false,
     onRefresh: () -> Unit = {},
 ) {
+    val c = ZoomTheme.colors
+    val d = ZoomTheme.dimens
     val haptic = LocalHapticFeedback.current
 
-    // 乐观更新：点下去先按目标态画，外圈转到回执为止。
-    // 成功后 AppViewModel 会把同样的目标态写进车况并钉住，这里只管「在路上」这一段。
-    var pending by remember { mutableStateOf<Pair<Quick, ControlRequest>?>(null) }
+    var pending by remember { mutableStateOf<Pair<QuickKey, ControlRequest>?>(null) }
     var sawRun by remember { mutableStateOf(false) }
-    var popKey by remember { mutableStateOf<Quick?>(null) }
+    var popKey by remember { mutableStateOf<QuickKey?>(null) }
     var popToken by remember { mutableIntStateOf(0) }
     var sweepToken by remember { mutableIntStateOf(0) }
     var flashToken by remember { mutableIntStateOf(0) }
     val hudNow by rememberUpdatedState(hud)
+
     LaunchedEffect(pending, hud.running, pinOpen) {
         val p = pending ?: return@LaunchedEffect
         when {
@@ -175,24 +236,22 @@ fun HomeScreen(
                     popKey = p.first
                     popToken++
                     sweepToken++
-                    if (p.first == Quick.Find) flashToken++
-                    // 回执先到、车况后写：立刻撤掉乐观态会闪回旧状态一帧。
+                    if (p.first == QuickKey.Find || p.first == QuickKey.Flash) flashToken++
                     delay(1200)
                 }
                 pending = null
             }
             pinOpen -> Unit
             else -> {
-                // 没跑起来：被拦下（比如 PIN 取消、不支持），别让按钮一直骗人。
-                // 锁钮下发前可能要先现读一次车况（最多 2.5 秒），这段要继续转圈。
-                delay(if (p.first == Quick.Lock) 3_000 else 1_500)
+                delay(if (p.first == QuickKey.Lock) 3_000 else 1_500)
                 pending = null
             }
         }
     }
+
     val shown = pending?.second?.let { vehicle.applyControl(it) } ?: vehicle
 
-    fun fire(key: Quick, request: ControlRequest, send: () -> Unit) {
+    fun fire(key: QuickKey, request: ControlRequest, send: () -> Unit) {
         if (pending != null) return
         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
         pending = key to request
@@ -200,20 +259,102 @@ fun HomeScreen(
         send()
     }
 
-    fun send(key: Quick, cmd: ControlCmd) {
-        fire(key, ControlRequest(cmd)) { if (key == Quick.Lock) onLockToggle(cmd) else onCmd(cmd) }
-    }
-
-    var confirm by remember { mutableStateOf<Pair<Quick, ControlCmd>?>(null) }
-    fun tap(key: Quick, cmd: ControlCmd) {
-        if (cmd.confirmVia(bleRke) == ConfirmLevel.Hold) {
-            confirm = key to cmd
-        } else {
-            send(key, cmd)
+    // 快捷控车按钮点击后直接下发执行，不弹二次确认框。
+    fun tapQuick(btn: WidgetButton) {
+        when (btn) {
+            WidgetButton.LockToggle -> {
+                val cmd = if (shown.doorsLocked) ControlCmd.UnLockDoor else ControlCmd.LockDoor
+                fire(QuickKey.Lock, ControlRequest(cmd)) { onLockToggle(cmd) }
+            }
+            WidgetButton.AirToggle -> {
+                val cmd = if (shown.airOn) ControlCmd.CloseAir else ControlCmd.OpenAir
+                fire(QuickKey.Ac, ControlRequest(cmd)) { onCmdArgs(cmd, emptyMap()) }
+            }
+            WidgetButton.FindCar -> {
+                fire(QuickKey.Find, ControlRequest(ControlCmd.RemoteSearchCar)) { onCmd(ControlCmd.RemoteSearchCar) }
+            }
+            WidgetButton.FlashLight -> {
+                fire(QuickKey.Flash, ControlRequest(ControlCmd.FlashLight)) { onCmd(ControlCmd.FlashLight) }
+            }
+            WidgetButton.Whistle -> {
+                fire(QuickKey.Whistle, ControlRequest(ControlCmd.Whistle)) { onCmd(ControlCmd.Whistle) }
+            }
+            WidgetButton.WindowToggle -> {
+                val cmd = if (shown.windowsOpen) ControlCmd.CloseWindow else ControlCmd.OpenWindow
+                fire(QuickKey.Window, ControlRequest(cmd)) { onCmd(cmd) }
+            }
+            WidgetButton.WindowSlit -> {
+                val cmd = if (shown.windowsOpen) ControlCmd.CloseWindow else ControlCmd.WindowSlit
+                fire(QuickKey.Slit, ControlRequest(cmd)) { onCmd(cmd) }
+            }
+            WidgetButton.TrunkToggle -> {
+                val cmd = if (shown.trunkOpen) ControlCmd.CloseTrunk else ControlCmd.OpenTrunk
+                fire(QuickKey.Trunk, ControlRequest(cmd)) { onCmd(cmd) }
+            }
+            WidgetButton.SunroofToggle -> {
+                val cmd = if (shown.sunroofOpen) ControlCmd.CloseDormer else ControlCmd.SkyWindowLiftUp
+                fire(QuickKey.Sunroof, ControlRequest(cmd)) { onCmd(cmd) }
+            }
+            WidgetButton.SentryToggle -> {
+                val target = shown.sentry != 1
+                val args = mapOf("sts" to if (target) "1" else "0", "lv" to shown.sentryLv.toString())
+                fire(QuickKey.Sentry, ControlRequest(ControlCmd.SetSentryMode, args)) { onSentry(target) }
+            }
+            WidgetButton.FrontDefrost -> {
+                val args = mapOf("frontDefrostStatus" to if (shown.frontDefrostOn) "1" else "2")
+                fire(QuickKey.FrontDefrost, ControlRequest(ControlCmd.OpenAir, args)) {
+                    onCmdArgs(ControlCmd.OpenAir, args)
+                }
+            }
+            WidgetButton.RearDefrost -> {
+                val args = mapOf("openOrClose" to if (shown.rearDefrostOn) "0" else "1")
+                fire(QuickKey.RearDefrost, ControlRequest(ControlCmd.RearDefrostCtl, args)) {
+                    onCmdArgs(ControlCmd.RearDefrostCtl, args)
+                }
+            }
+            WidgetButton.UnlockChargeGun -> {
+                fire(QuickKey.ChargeGun, ControlRequest(ControlCmd.UnlockChargingGun)) {
+                    onCmd(ControlCmd.UnlockChargingGun)
+                }
+            }
         }
     }
 
+    // 首页空调调温防抖下发：先即时更新显示温度，停顿 700ms 后统一下发 OpenAir。
+    val currentAcTemp = remember(shown.airConditioningSetTemperature) {
+        parseC(shown.airConditioningSetTemperature)?.toInt()?.coerceIn(18, 32) ?: 24
+    }
+    var homeTemp by remember(currentAcTemp) { mutableIntStateOf(currentAcTemp) }
+    var tempStepSeq by remember { mutableIntStateOf(0) }
+    val latestHomeTemp by rememberUpdatedState(homeTemp)
+    LaunchedEffect(tempStepSeq) {
+        if (tempStepSeq == 0) return@LaunchedEffect
+        delay(700)
+        onCmdArgs(ControlCmd.OpenAir, mapOf("temperature" to latestHomeTemp.toString()))
+    }
+
+    var reorderMode by remember { mutableStateOf(false) }
+    val currentModules by rememberUpdatedState(appearance.homeModules)
+    val moduleBounds = remember { mutableStateMapOf<HomeModule, Rect>() }
+    var draggingMod by remember { mutableStateOf<HomeModule?>(null) }
+    var dragModDelta by remember { mutableStateOf(Offset.Zero) }
+
+    fun moveModule(mod: HomeModule, dir: Int) {
+        val list = currentModules.toMutableList()
+        val idx = list.indexOf(mod)
+        val next = idx + dir
+        if (idx in list.indices && next in list.indices) {
+            val tmp = list[idx]
+            list[idx] = list[next]
+            list[next] = tmp
+            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            onReorderModules(list)
+        }
+    }
+
+    val bentoRows = remember(appearance.homeModules) { buildBentoRows(appearance.homeModules) }
     val listState = rememberLazyListState()
+
     Box(Modifier.fillMaxSize()) {
         Ambient(listState)
         ZoomPullRefresh(
@@ -225,9 +366,20 @@ fun HomeScreen(
                 state = listState,
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = zoomPanePadding(tabs = true),
+                verticalArrangement = Arrangement.spacedBy(d.cardGap),
             ) {
-                item { TopBar(session, carNickname, shown, onBell) }
-                item {
+                item(key = "topbar") {
+                    TopBar(
+                        session = session,
+                        carNickname = carNickname,
+                        v = shown,
+                        paint = paint,
+                        hasAlerts = hasAlerts,
+                        onOpenAppearance = onPaint,
+                        onBell = onBell,
+                    )
+                }
+                item(key = "hero") {
                     Column {
                         Hero(
                             vehicle = shown,
@@ -239,69 +391,231 @@ fun HomeScreen(
                         HeroMeta(shown, ble)
                     }
                 }
-                item(key = "quick") {
-                    QuickRow(
-                        v = shown,
-                        busy = pending?.first,
-                        popKey = popKey,
-                        popToken = popToken,
-                        onTap = ::tap,
-                        onFind = {
-                            fire(Quick.Find, ControlRequest(ControlCmd.RemoteSearchCar)) {
-                                onCmd(ControlCmd.RemoteSearchCar)
+                items(bentoRows.size, key = { idx ->
+                    when (val row = bentoRows[idx]) {
+                        BentoRowSpec.FullQuick -> "row-quick"
+                        is BentoRowSpec.PairRow -> "row-" + row.items.joinToString("-") { it.key }
+                    }
+                }) { rowIdx ->
+                    when (val row = bentoRows[rowIdx]) {
+                        BentoRowSpec.FullQuick -> {
+                            val idx = appearance.homeModules.indexOf(HomeModule.Quick)
+                            ModuleDragWrapper(
+                                mod = HomeModule.Quick,
+                                isDragging = draggingMod == HomeModule.Quick,
+                                dragDelta = if (draggingMod == HomeModule.Quick) dragModDelta else Offset.Zero,
+                                boundsMap = moduleBounds,
+                                currentModules = currentModules,
+                                onStartDrag = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    reorderMode = true
+                                    draggingMod = HomeModule.Quick
+                                    dragModDelta = Offset.Zero
+                                },
+                                onDragDelta = { delta ->
+                                    dragModDelta += delta
+                                    val srcBounds = moduleBounds[HomeModule.Quick] ?: return@ModuleDragWrapper
+                                    val center = srcBounds.center + dragModDelta
+                                    val target = moduleBounds.entries.firstOrNull { (k, rect) ->
+                                        k != HomeModule.Quick && rect.contains(center)
+                                    }?.key ?: return@ModuleDragWrapper
+                                    val list = currentModules.toMutableList()
+                                    val fromIdx = list.indexOf(HomeModule.Quick)
+                                    val toIdx = list.indexOf(target)
+                                    if (fromIdx in list.indices && toIdx in list.indices && fromIdx != toIdx) {
+                                        val item = list.removeAt(fromIdx)
+                                        list.add(toIdx, item)
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onReorderModules(list)
+                                    }
+                                },
+                                onEndDrag = {
+                                    draggingMod = null
+                                    dragModDelta = Offset.Zero
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                QuickModuleCard(
+                                    v = shown,
+                                    slots = appearance.quickButtons,
+                                    busy = pending?.first,
+                                    popKey = popKey,
+                                    popToken = popToken,
+                                    reorderMode = reorderMode,
+                                    canMovePrev = idx > 0,
+                                    canMoveNext = idx in 0 until appearance.homeModules.lastIndex,
+                                    onMovePrev = { moveModule(HomeModule.Quick, -1) },
+                                    onMoveNext = { moveModule(HomeModule.Quick, 1) },
+                                    onTapQuick = ::tapQuick,
+                                    onReorderQuick = onReorderQuick,
+                                    onEditQuick = onEditQuick,
+                                )
                             }
-                        },
-                    )
+                        }
+                        is BentoRowSpec.PairRow -> {
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .height(IntrinsicSize.Max),
+                                horizontalArrangement = Arrangement.spacedBy(d.cardGap),
+                            ) {
+                                row.items.forEach { mod ->
+                                    val idx = appearance.homeModules.indexOf(mod)
+                                    val isDragging = draggingMod == mod
+                                    ModuleDragWrapper(
+                                        mod = mod,
+                                        isDragging = isDragging,
+                                        dragDelta = if (isDragging) dragModDelta else Offset.Zero,
+                                        boundsMap = moduleBounds,
+                                        currentModules = currentModules,
+                                        onStartDrag = {
+                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            reorderMode = true
+                                            draggingMod = mod
+                                            dragModDelta = Offset.Zero
+                                        },
+                                        onDragDelta = { delta ->
+                                            dragModDelta += delta
+                                            val srcBounds = moduleBounds[mod] ?: return@ModuleDragWrapper
+                                            val center = srcBounds.center + dragModDelta
+                                            val target = moduleBounds.entries.firstOrNull { (k, rect) ->
+                                                k != mod && rect.contains(center)
+                                            }?.key ?: return@ModuleDragWrapper
+                                            val list = currentModules.toMutableList()
+                                            val fromIdx = list.indexOf(mod)
+                                            val toIdx = list.indexOf(target)
+                                            if (fromIdx in list.indices && toIdx in list.indices && fromIdx != toIdx) {
+                                                val item = list.removeAt(fromIdx)
+                                                list.add(toIdx, item)
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                onReorderModules(list)
+                                            }
+                                        },
+                                        onEndDrag = {
+                                            draggingMod = null
+                                            dragModDelta = Offset.Zero
+                                        },
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .fillMaxHeight(),
+                                    ) {
+                                        BentoModuleCard(
+                                            mod = mod,
+                                            v = shown,
+                                            bleRke = bleRke,
+                                            homeTemp = homeTemp,
+                                            sentryBusy = pending?.first == QuickKey.Sentry,
+                                            reorderMode = reorderMode,
+                                            canMovePrev = idx > 0,
+                                            canMoveNext = idx in 0 until appearance.homeModules.lastIndex,
+                                            onMovePrev = { moveModule(mod, -1) },
+                                            onMoveNext = { moveModule(mod, 1) },
+                                            onStepTemp = { delta ->
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                homeTemp = (homeTemp + delta).coerceIn(18, 32)
+                                                tempStepSeq++
+                                            },
+                                            onToggleAc = { tapQuick(WidgetButton.AirToggle) },
+                                            onToggleSentry = { target ->
+                                                val args = mapOf(
+                                                    "sts" to if (target) "1" else "0",
+                                                    "lv" to shown.sentryLv.toString(),
+                                                )
+                                                fire(QuickKey.Sentry, ControlRequest(ControlCmd.SetSentryMode, args)) {
+                                                    onSentry(target)
+                                                }
+                                            },
+                                            onClick = {
+                                                if (!reorderMode) {
+                                                    when (mod) {
+                                                        HomeModule.Climate -> onClimate()
+                                                        HomeModule.Energy -> onEnergy()
+                                                        HomeModule.Guard -> onGuard()
+                                                        HomeModule.Control -> onAll()
+                                                        HomeModule.Location -> onNav()
+                                                        HomeModule.Health -> onHealth()
+                                                        HomeModule.Quick -> Unit
+                                                    }
+                                                }
+                                            },
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
-                item(key = "status") {
-                    StatusList(
-                        v = shown,
-                        sentryBusy = pending?.first == Quick.Sentry,
-                        onAll = onAll,
-                        onClimate = onClimate,
-                        onEnergy = onEnergy,
-                        onGuard = onGuard,
-                        onSentry = { on ->
-                            val args = mapOf("sts" to if (on) "1" else "0", "lv" to vehicle.sentryLv.toString())
-                            fire(Quick.Sentry, ControlRequest(ControlCmd.SetSentryMode, args)) { onSentry(on) }
+                item(key = "reorder-bar") {
+                    ModuleReorderFooter(
+                        reorderMode = reorderMode,
+                        onToggleReorder = { reorderMode = !reorderMode },
+                        onResetOrder = {
+                            reorderMode = false
+                            onReorderModules(HomeModule.Default)
                         },
-                        onNav = onNav,
-                        onHealth = onHealth,
                     )
                 }
             }
         }
     }
+}
 
-    confirm?.let { (key, cmd) ->
-        val (title, sub) = when (cmd) {
-            ControlCmd.OpenWindow -> "打开车窗？" to "四门车窗降下透气，离车前记得关闭"
-            ControlCmd.OpenTrunk -> "打开尾门？" to "请确认车尾附近没有人或障碍物"
-            else -> "${cmd.label}？" to "远程操作，确认后下发"
-        }
-        ConfirmSheet(
-            title = title,
-            sub = sub,
-            ok = cmd.label,
-            onDismiss = { confirm = null },
-            onOk = {
-                confirm = null
-                send(key, cmd)
-            },
-        )
+@Composable
+private fun ModuleDragWrapper(
+    mod: HomeModule,
+    isDragging: Boolean,
+    dragDelta: Offset,
+    boundsMap: MutableMap<HomeModule, Rect>,
+    currentModules: List<HomeModule>,
+    onStartDrag: () -> Unit,
+    onDragDelta: (Offset) -> Unit,
+    onEndDrag: () -> Unit,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit,
+) {
+    val c = ZoomTheme.colors
+    val shape = RoundedCornerShape(ZoomTheme.dimens.rCard)
+    Box(
+        modifier
+            .zIndex(if (isDragging) 12f else 0f)
+            .onGloballyPositioned { coords -> boundsMap[mod] = coords.boundsInRoot() }
+            .graphicsLayer {
+                if (isDragging) {
+                    translationX = dragDelta.x
+                    translationY = dragDelta.y
+                    scaleX = 1.03f
+                    scaleY = 1.03f
+                }
+            }
+            .pointerInput(mod, currentModules) {
+                detectDragGesturesAfterLongPress(
+                    onDragStart = { onStartDrag() },
+                    onDrag = { change, dragAmount ->
+                        change.consume()
+                        onDragDelta(dragAmount)
+                    },
+                    onDragEnd = onEndDrag,
+                    onDragCancel = onEndDrag,
+                )
+            }
+            .then(
+                if (isDragging) Modifier.border(1.5.dp, c.ink, shape) else Modifier,
+            ),
+    ) {
+        content()
     }
 }
 
-/** 车漆色的顶光，跟着列表一起滚走；往上多铺一截盖住状态栏。 */
 @Composable
 private fun Ambient(listState: LazyListState) {
     val c = ZoomTheme.colors
     val top = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-    val color = c.tint.copy(alpha = if (c.isDark) 0.26f else 0.34f)
+    val alpha = if (c.isDark) (0.20f + c.techGlowAlpha * 0.6f) else 0.28f
+    val color = c.tint.copy(alpha = alpha.coerceIn(0.08f, 0.42f))
     Canvas(
         Modifier
             .fillMaxWidth()
-            .height(620.dp + top)
+            .height(600.dp + top)
             .offset(y = -top)
             .graphicsLayer {
                 translationY = if (listState.firstVisibleItemIndex == 0) {
@@ -311,9 +625,8 @@ private fun Ambient(listState: LazyListState) {
                 }
             },
     ) {
-        // radial-gradient(130% 62% at 50% 0%)：横向半径 1.3W，纵向 0.62H，用缩放把圆压成椭圆。
         val rx = size.width * 1.3f
-        val ry = size.height * 0.62f
+        val ry = size.height * 0.60f
         scale(1f, ry / rx, pivot = Offset(size.width / 2f, 0f)) {
             drawRect(
                 Brush.radialGradient(
@@ -330,7 +643,15 @@ private fun Ambient(listState: LazyListState) {
 }
 
 @Composable
-private fun TopBar(session: Session?, carNickname: String, v: VehicleSnapshot, onBell: () -> Unit) {
+private fun TopBar(
+    session: Session?,
+    carNickname: String,
+    v: VehicleSnapshot,
+    paint: PaintId,
+    hasAlerts: Boolean,
+    onOpenAppearance: () -> Unit,
+    onBell: () -> Unit,
+) {
     val c = ZoomTheme.colors
     val warn = when {
         !v.doorsLocked -> "未锁车"
@@ -342,7 +663,7 @@ private fun TopBar(session: Session?, carNickname: String, v: VehicleSnapshot, o
     Row(
         Modifier
             .fillMaxWidth()
-            .padding(top = 12.dp, bottom = 4.dp),
+            .padding(top = 10.dp, bottom = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
@@ -363,7 +684,7 @@ private fun TopBar(session: Session?, carNickname: String, v: VehicleSnapshot, o
                     Modifier
                         .size(12.dp)
                         .drawBehind {
-                            if (!v.stale) drawCircle(dot.copy(alpha = 0.18f), radius = 6.dp.toPx())
+                            if (!v.stale) drawCircle(dot.copy(alpha = 0.20f), radius = 6.dp.toPx())
                             drawCircle(dot, radius = 3.dp.toPx())
                         },
                 )
@@ -374,11 +695,43 @@ private fun TopBar(session: Session?, carNickname: String, v: VehicleSnapshot, o
                 )
             }
         }
-        ZoomIconButton(ZoomIcons.Bell, onBell, round = true)
+        // 右上角直接触发「外观与尺寸控制台」的质感车漆圆点按钮
+        Box(
+            Modifier
+                .size(36.dp)
+                .clip(CircleShape)
+                .background(c.well)
+                .border(1.dp, c.accentRim, CircleShape)
+                .clickable(onClick = onOpenAppearance),
+            contentAlignment = Alignment.Center,
+        ) {
+            PaintSwatch(paint, Modifier.size(18.dp))
+        }
+        Spacer(Modifier.width(8.dp))
+        Box(
+            Modifier
+                .size(36.dp)
+                .clip(CircleShape)
+                .background(c.well)
+                .border(1.dp, c.line, CircleShape)
+                .clickable(onClick = onBell),
+            contentAlignment = Alignment.Center,
+        ) {
+            ZoomIcon(ZoomIcons.Bell, Modifier.size(18.dp), c.text)
+            if (hasAlerts) {
+                Box(
+                    Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(top = 7.dp, end = 7.dp)
+                        .size(6.dp)
+                        .clip(CircleShape)
+                        .background(c.alert),
+                )
+            }
+        }
     }
 }
 
-/** 页面左右有 pagePad 的留白，舞台要顶到屏幕边。 */
 private fun Modifier.bleed(h: Dp) = layout { m, cons ->
     val extra = h.roundToPx() * 2
     val w = cons.maxWidth + extra
@@ -400,7 +753,9 @@ private fun Hero(
     onPaint: () -> Unit,
 ) {
     val c = ZoomTheme.colors
-    val plat = c.tint.copy(alpha = if (c.isDark) 0.62f else 0.48f)
+    val isCharging = vehicle.charging
+    val plat = if (isCharging) c.positive.copy(alpha = if (c.isDark) 0.72f else 0.56f) else c.tint.copy(alpha = if (c.isDark) 0.62f else 0.48f)
+
     val sweep = remember { Animatable(0f) }
     LaunchedEffect(sweepToken) {
         if (sweepToken == 0) return@LaunchedEffect
@@ -408,6 +763,7 @@ private fun Hero(
         sweep.animateTo(1f, tween(1100, easing = CubicBezierEasing(0.45f, 0.05f, 0.25f, 1f)))
         sweep.snapTo(0f)
     }
+
     val flash = remember { Animatable(0f) }
     LaunchedEffect(flashToken) {
         if (flashToken == 0) return@LaunchedEffect
@@ -425,22 +781,49 @@ private fun Hero(
         )
     }
 
+    // 充电脉冲动画：仅在充电中激活，待机时零 GPU 开销。
+    val pulseTrans = if (isCharging) rememberInfiniteTransition(label = "pulseGun") else null
+    val boltPhase by (pulseTrans?.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(1160, easing = LinearEasing), RepeatMode.Restart),
+        label = "bolts",
+    ) ?: remember { mutableStateOf(0f) })
+    val sparkPhase by (pulseTrans?.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(840, easing = LinearEasing), RepeatMode.Restart),
+        label = "sparks",
+    ) ?: remember { mutableStateOf(0f) })
+    val kickPhase by (pulseTrans?.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(580, easing = LinearEasing), RepeatMode.Restart),
+        label = "kick",
+    ) ?: remember { mutableStateOf(0f) })
+    val bloomPulse by (pulseTrans?.animateFloat(
+        initialValue = 0.45f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(1050, easing = ZoomEase), RepeatMode.Reverse),
+        label = "bloom",
+    ) ?: remember { mutableStateOf(0f) })
+
     Box(
         Modifier
             .fillMaxWidth()
             .bleed(ZoomTheme.dimens.pagePad)
-            .height(if (vehicle.hasFuel) 356.dp else 330.dp)
+            .height(if (vehicle.hasFuel) 338.dp else 312.dp)
             .clipToBounds(),
     ) {
-        // 地平线 + 车下的光，画在车后面。
+        // 地平线 + 车底阴影 + 充电地面微光
         Canvas(Modifier.fillMaxSize()) {
             val y = size.height - FLOOR_Y.toPx()
             val glowH = 52.dp.toPx()
-            scale(1f, (glowH / 2f) / (size.width * 0.6f), pivot = Offset(size.width * 0.62f + size.width * 0.1f, y)) {
+            scale(1f, (glowH / 2f) / (size.width * 0.6f), pivot = Offset(size.width * 0.72f, y)) {
                 drawCircle(
                     Brush.radialGradient(
-                        0f to plat.copy(alpha = plat.alpha * 0.28f),
-                        0.7f to Color.Transparent,
+                        0f to plat.copy(alpha = plat.alpha * (if (isCharging) 0.36f else 0.28f)),
+                        0.72f to Color.Transparent,
                         center = Offset(size.width * 0.72f, y),
                         radius = size.width * 0.6f,
                     ),
@@ -464,7 +847,7 @@ private fun Hero(
             val gr = carLeft + CAR_W.toPx() * 0.80f
             val gh = (if (c.isDark) 28.dp else 18.dp).toPx()
             val gb = size.height - (if (c.isDark) 2.dp else 6.dp).toPx()
-            val shadow = c.carShadow
+            val shadow = if (isCharging) c.positive.copy(alpha = 0.52f) else c.carShadow
             val gcx = (gl + gr) / 2f
             val gcy = gb - gh / 2f
             val grx = (gr - gl) / 2f
@@ -481,6 +864,7 @@ private fun Hero(
                 )
             }
 
+            // 控车指令触发地平线扫光
             val p = sweep.value
             if (p > 0f) {
                 val sw = 140.dp.toPx()
@@ -490,15 +874,6 @@ private fun Hero(
                     p > 0.85f -> (1f - p) / 0.15f
                     else -> 1f
                 }
-                drawRect(
-                    Brush.horizontalGradient(
-                        listOf(Color.Transparent, plat.copy(alpha = 0.5f * a), Color.Transparent),
-                        startX = x - 20.dp.toPx(),
-                        endX = x + sw + 20.dp.toPx(),
-                    ),
-                    topLeft = Offset(x - 20.dp.toPx(), y - 7.dp.toPx()),
-                    size = Size(sw + 40.dp.toPx(), 15.dp.toPx()),
-                )
                 drawRoundRect(
                     Brush.horizontalGradient(
                         listOf(
@@ -518,7 +893,7 @@ private fun Hero(
             }
         }
 
-        // 车头特写：车宽固定，右侧故意伸出屏幕，只露一大半车身。
+        // 车辆本体放置（保持 HomeScreen.kt 原生比例）
         Crossfade(
             targetState = paint,
             animationSpec = tween(450, easing = ZoomEase),
@@ -529,17 +904,20 @@ private fun Hero(
                     val w = CAR_W.roundToPx()
                     val p = m.measure(Constraints(minWidth = w, maxWidth = w))
                     layout(cons.maxWidth, cons.maxHeight) {
-                        p.place(cons.maxWidth - w + CAR_OUT.roundToPx(), cons.maxHeight - p.height - CAR_LIFT.roundToPx())
+                        p.place(
+                            cons.maxWidth - w + CAR_OUT.roundToPx(),
+                            cons.maxHeight - p.height - CAR_LIFT.roundToPx(),
+                        )
                     }
                 },
         ) { pid ->
             val f = flash.value
             Image(
                 painter = painterResource(pid.carDrawable()),
-                contentDescription = "EZ-60，长按换车漆",
+                contentDescription = "EZ-60，点击或长按打开外观控制台",
                 modifier = Modifier
                     .fillMaxWidth()
-                    .zoomPress(holdMillis = 600, onTap = {}, onHold = onPaint),
+                    .zoomPress(holdMillis = 480, onTap = onPaint, onHold = onPaint),
                 contentScale = ContentScale.FillWidth,
                 colorFilter = if (f > 0f) {
                     val k = 1f + 0.4f * f
@@ -550,21 +928,299 @@ private fun Hero(
             )
         }
 
-        RangeBlock(vehicle, Modifier.padding(start = 24.dp, top = if (vehicle.hasFuel) 4.dp else 14.dp))
+        // 科幻双轨脉冲电枪 + 分段高能光弹充能特效
+        if (isCharging) {
+            Canvas(Modifier.fillMaxSize()) {
+                val mx = 84.dp.toPx()
+                val my = size.height - 64.dp.toPx()
+                val tx = size.width - CAR_W.toPx() + CAR_OUT.toPx() + 58.dp.toPx()
+                val ty = size.height - 77.dp.toPx()
+                val dx = tx - mx
+                val dy = ty - my
+                val angleDeg = Math.toDegrees(kotlin.math.atan2(dy.toDouble(), dx.toDouble())).toFloat()
+
+                // 微弱引导轨道
+                drawLine(
+                    color = Color(0xFF10B981).copy(alpha = 0.14f),
+                    start = Offset(mx, my),
+                    end = Offset(tx, ty),
+                    strokeWidth = 6.dp.toPx(),
+                    cap = StrokeCap.Round,
+                )
+                drawLine(
+                    color = Color(0xFF6EE7B7).copy(alpha = 0.24f),
+                    start = Offset(mx, my),
+                    end = Offset(tx, ty),
+                    strokeWidth = 1.dp.toPx(),
+                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(6f, 10f), -boltPhase * 32f),
+                    cap = StrokeCap.Round,
+                )
+
+                // 4 段错峰发射的高速脉冲光弹
+                listOf(0f, 0.25f, 0.50f, 0.75f).forEach { offset ->
+                    val t = (boltPhase + offset) % 1f
+                    val alpha = when {
+                        t < 0.1f -> t / 0.1f
+                        t > 0.88f -> (1f - t) / 0.12f
+                        else -> 1f
+                    }.coerceIn(0f, 1f)
+                    val cx = mx + dx * t
+                    val cy = my + dy * t
+                    rotate(angleDeg, pivot = Offset(cx, cy)) {
+                        val bw = 22.dp.toPx()
+                        val bh = 2.6.dp.toPx()
+                        drawRoundRect(
+                            color = Color(0xFF10B981).copy(alpha = 0.42f * alpha),
+                            topLeft = Offset(cx - bw * 0.55f, cy - 2.4.dp.toPx()),
+                            size = Size(bw * 1.1f, 4.8.dp.toPx()),
+                            cornerRadius = CornerRadius(3.dp.toPx()),
+                        )
+                        drawRoundRect(
+                            brush = Brush.horizontalGradient(
+                                listOf(
+                                    Color.Transparent,
+                                    Color(0xFF10B981).copy(alpha = alpha),
+                                    Color(0xFFA7F3D0).copy(alpha = alpha),
+                                    Color.White.copy(alpha = alpha),
+                                ),
+                                startX = cx - bw / 2f,
+                                endX = cx + bw / 2f,
+                            ),
+                            topLeft = Offset(cx - bw / 2f, cy - bh / 2f),
+                            size = Size(bw, bh),
+                            cornerRadius = CornerRadius(bh / 2f),
+                        )
+                        drawCircle(
+                            color = Color.White.copy(alpha = alpha),
+                            radius = 1.6.dp.toPx(),
+                            center = Offset(cx + bw * 0.42f, cy),
+                        )
+                    }
+                }
+
+                // 2 道飞掠弧线细碎火花
+                listOf(-1f to 0f, 1f to 0.5f).forEach { (dir, phaseOff) ->
+                    val st = (sparkPhase + phaseOff) % 1f
+                    val sAlpha = (1f - kotlin.math.abs(st - 0.5f) * 2f).coerceIn(0f, 1f)
+                    val sx = mx + dx * st
+                    val arcLift = sin(st * PI).toFloat() * 7.dp.toPx() * dir
+                    val sy = my + dy * st + arcLift
+                    drawCircle(
+                        color = Color(0xFFA7F3D0).copy(alpha = sAlpha * 0.9f),
+                        radius = 1.4.dp.toPx(),
+                        center = Offset(sx, sy),
+                    )
+                }
+
+                // 枪口电弧脉冲闪烁
+                val muzzleFlash = 0.45f + 0.55f * sin(kickPhase * 2 * PI).toFloat().coerceAtLeast(0f)
+                drawCircle(
+                    Brush.radialGradient(
+                        0f to Color.White.copy(alpha = muzzleFlash),
+                        0.45f to Color(0xFF6EE7B7).copy(alpha = 0.72f * muzzleFlash),
+                        1f to Color.Transparent,
+                        center = Offset(mx, my),
+                        radius = 10.dp.toPx(),
+                    ),
+                    radius = 10.dp.toPx(),
+                    center = Offset(mx, my),
+                )
+
+                // 车头受能光晕与冲击波纹
+                drawCircle(
+                    Brush.radialGradient(
+                        0f to Color(0xFFA7F3D0).copy(alpha = 0.85f * bloomPulse),
+                        0.48f to Color(0xFF10B981).copy(alpha = 0.30f * bloomPulse),
+                        1f to Color.Transparent,
+                        center = Offset(tx, ty),
+                        radius = 16.dp.toPx(),
+                    ),
+                    radius = 16.dp.toPx(),
+                    center = Offset(tx, ty),
+                )
+                listOf(0f, 0.5f).forEach { ringOff ->
+                    val rt = (boltPhase + ringOff) % 1f
+                    val rAlpha = (1f - rt).coerceIn(0f, 1f) * 0.65f
+                    drawCircle(
+                        color = Color(0xFF6EE7B7).copy(alpha = rAlpha),
+                        radius = (4f + rt * 11f).dp.toPx(),
+                        center = Offset(tx, ty),
+                        style = Stroke(1.3.dp.toPx()),
+                    )
+                }
+                drawCircle(Color.White, radius = 2.2.dp.toPx(), center = Offset(tx, ty))
+            }
+
+            // 左下角独立科幻双轨电枪主体 + 底部紧凑功率
+            Column(
+                Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(start = 16.dp, bottom = 24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                val kickImpulse = if (kickPhase < 0.25f) sin((kickPhase / 0.25f) * PI).toFloat() else 0f
+                Canvas(
+                    Modifier
+                        .size(68.dp, 40.dp)
+                        .graphicsLayer {
+                            translationX = -kickImpulse * 1.6.dp.toPx()
+                            rotationZ = -7.5f - kickImpulse * 0.7f
+                        },
+                ) {
+                    val sx = size.width / 68f
+                    val sy = size.height / 40f
+
+                    // 斜握把
+                    val grip = Path().apply {
+                        moveTo(18f * sx, 22f * sy)
+                        lineTo(11.5f * sx, 36.5f * sy)
+                        lineTo(18.5f * sx, 37.8f * sy)
+                        lineTo(25.5f * sx, 23f * sy)
+                        close()
+                    }
+                    drawPath(grip, Color(0xFF1E293B))
+                    drawPath(grip, Color(0xFF475569), style = Stroke(1.1f * sx, join = StrokeJoin.Round))
+                    drawLine(
+                        Color(0xFF34D399).copy(alpha = 0.55f),
+                        Offset(15.2f * sx, 35f * sy),
+                        Offset(19.6f * sx, 25.5f * sy),
+                        strokeWidth = 1f * sx,
+                        cap = StrokeCap.Round,
+                    )
+
+                    // 扳机护圈与扳机
+                    val guard = Path().apply {
+                        moveTo(24f * sx, 23f * sy)
+                        lineTo(26f * sx, 28.5f * sy)
+                        lineTo(31.5f * sx, 28.5f * sy)
+                        lineTo(33f * sx, 23f * sy)
+                    }
+                    drawPath(guard, Color(0xFF64748B), style = Stroke(1.2f * sx, join = StrokeJoin.Round))
+                    drawLine(
+                        Color(0xFF34D399),
+                        Offset(26.5f * sx, 23.2f * sy),
+                        Offset(28.8f * sx, 27.2f * sy),
+                        strokeWidth = 1.4f * sx,
+                        cap = StrokeCap.Round,
+                    )
+
+                    // 机匣主体
+                    val body = Path().apply {
+                        moveTo(10f * sx, 13.5f * sy)
+                        lineTo(15f * sx, 9.5f * sy)
+                        lineTo(36f * sx, 9.5f * sy)
+                        lineTo(42f * sx, 12f * sy)
+                        lineTo(42f * sx, 23.2f * sy)
+                        lineTo(16.5f * sx, 23.2f * sy)
+                        lineTo(10f * sx, 19.5f * sy)
+                        close()
+                    }
+                    drawPath(
+                        body,
+                        Brush.linearGradient(
+                            listOf(Color(0xFF334155), Color(0xFF1E293B), Color(0xFF0F172A)),
+                            Offset.Zero,
+                            Offset(size.width, size.height),
+                        ),
+                    )
+                    drawPath(body, Color(0xFF64748B), style = Stroke(1.15f * sx, join = StrokeJoin.Round))
+
+                    // 六角形高能等离子电容核
+                    val hex = Path().apply {
+                        moveTo(19f * sx, 14f * sy)
+                        lineTo(23.5f * sx, 12f * sy)
+                        lineTo(28f * sx, 14f * sy)
+                        lineTo(28f * sx, 18.2f * sy)
+                        lineTo(23.5f * sx, 20.2f * sy)
+                        lineTo(19f * sx, 18.2f * sy)
+                        close()
+                    }
+                    drawPath(hex, Color(0xFF064E3B))
+                    drawPath(hex, Color(0xFF34D399), style = Stroke(1.1f * sx))
+                    drawCircle(Color(0xFFA7F3D0), radius = 2.1f * sx, center = Offset(23.5f * sx, 16.1f * sy))
+
+                    // 上下分体电磁导轨
+                    val upperRail = Path().apply {
+                        moveTo(40f * sx, 10.2f * sy)
+                        lineTo(59.5f * sx, 11.4f * sy)
+                        lineTo(64.5f * sx, 13.2f * sy)
+                        lineTo(58f * sx, 14.5f * sy)
+                        lineTo(40f * sx, 14.5f * sy)
+                        close()
+                    }
+                    val lowerRail = Path().apply {
+                        moveTo(40f * sx, 18.7f * sy)
+                        lineTo(58f * sx, 18.7f * sy)
+                        lineTo(64.5f * sx, 20f * sy)
+                        lineTo(59.5f * sx, 21.8f * sy)
+                        lineTo(40f * sx, 22.8f * sy)
+                        close()
+                    }
+                    drawPath(upperRail, Color(0xFF1E293B))
+                    drawPath(upperRail, Color(0xFF6EE7B7).copy(alpha = 0.7f), style = Stroke(0.95f * sx, join = StrokeJoin.Round))
+                    drawPath(lowerRail, Color(0xFF1E293B))
+                    drawPath(lowerRail, Color(0xFF6EE7B7).copy(alpha = 0.7f), style = Stroke(0.95f * sx, join = StrokeJoin.Round))
+
+                    // 导轨间发光等离子芯通道
+                    drawRoundRect(
+                        brush = Brush.horizontalGradient(
+                            listOf(Color(0xFF10B981), Color(0xFFA7F3D0), Color.White),
+                            startX = 33f * sx,
+                            endX = 61.5f * sx,
+                        ),
+                        topLeft = Offset(33f * sx, 14.9f * sy),
+                        size = Size(28.5f * sx, 3.2f * sy),
+                        cornerRadius = CornerRadius(1.6f * sy),
+                    )
+
+                    // 3 道倾斜散热发光线圈
+                    listOf(44f to 10.4f, 49f to 10.7f, 54f to 11.0f).forEach { (lx, ly) ->
+                        drawLine(
+                            Color(0xFF6EE7B7),
+                            Offset(lx * sx, ly * sy),
+                            Offset((lx - 1.5f) * sx, 14.2f * sy),
+                            strokeWidth = 1.35f * sx,
+                            cap = StrokeCap.Round,
+                        )
+                    }
+                    // 双枪口放电尖端
+                    drawLine(Color(0xFFA7F3D0), Offset(63f * sx, 13.4f * sy), Offset(66.8f * sx, 14.1f * sy), 1.4f * sx, StrokeCap.Round)
+                    drawLine(Color(0xFFA7F3D0), Offset(63f * sx, 19.8f * sy), Offset(66.8f * sx, 19.1f * sy), 1.4f * sx, StrokeCap.Round)
+                }
+                Spacer(Modifier.height(2.dp))
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Box(
+                        Modifier
+                            .size(5.dp)
+                            .clip(CircleShape)
+                            .background(c.positive.copy(alpha = bloomPulse)),
+                    )
+                    BasicText(
+                        formatPower(vehicle.chargePower) ?: "快充中",
+                        style = ZoomType.caption.num().copy(
+                            color = c.positive,
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        ),
+                    )
+                }
+            }
+        }
+
+        RangeBlock(
+            vehicle,
+            Modifier.padding(start = 24.dp, top = if (vehicle.hasFuel) 4.dp else 12.dp),
+        )
     }
 }
 
-/**
- * 通道和同步时间放到地平线下面单独一行：塞在续航数字下面时，
- * 「85% · 云端控车 · 同步于 15:44:46」会一路伸到车顶底下。总里程同理，跟在通道后面。
- */
 @Composable
 private fun HeroMeta(v: VehicleSnapshot, ble: BleLinkState) {
     val c = ZoomTheme.colors
     Row(
         Modifier
             .fillMaxWidth()
-            .padding(start = 24.dp - ZoomTheme.dimens.pagePad, top = 2.dp),
+            .padding(start = 4.dp, top = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         val odo = odometerKm(v.totalOdometer)?.let { "总里程 $it km" }
@@ -575,7 +1231,6 @@ private fun HeroMeta(v: VehicleSnapshot, ble: BleLinkState) {
             modifier = Modifier.weight(1f).padding(end = 12.dp),
             style = ZoomType.footnote.copy(color = if (v.charging) c.positive else c.text2),
         )
-        // 光一个「16:57:14」看不出是什么时间，还容易被当成当前时刻。
         v.syncedAt.ifBlank { null }?.let {
             BasicText(
                 "同步于 $it",
@@ -589,17 +1244,37 @@ private fun HeroMeta(v: VehicleSnapshot, ble: BleLinkState) {
 @Composable
 private fun RangeBlock(v: VehicleSnapshot, modifier: Modifier) {
     val c = ZoomTheme.colors
+    val fuelAccent = Color(0xFFF59E0B)
     Column(modifier) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             BasicText(
                 if (v.hasFuel) "综合续航" else "可续航",
                 style = ZoomType.footnote.copy(color = c.text2, fontWeight = FontWeight.Normal),
             )
-            Spacer(Modifier.width(8.dp))
+            Spacer(Modifier.width(7.dp))
             BasicText(
                 "RANGE",
-                style = ZoomType.caption.num().copy(color = c.text3, fontSize = 10.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.2.em),
+                style = ZoomType.caption.num().copy(
+                    color = c.text3,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    letterSpacing = 0.2.em,
+                ),
             )
+            if (v.hasFuel) {
+                Spacer(Modifier.width(6.dp))
+                Box(
+                    Modifier
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(c.accentSoft)
+                        .padding(horizontal = 5.dp, vertical = 1.dp),
+                ) {
+                    BasicText(
+                        "增程",
+                        style = ZoomType.caption.copy(color = c.ink, fontSize = 9.sp, fontWeight = FontWeight.SemiBold),
+                    )
+                }
+            }
         }
         Spacer(Modifier.height(if (v.hasFuel) 4.dp else 8.dp))
         BasicText(
@@ -617,74 +1292,73 @@ private fun RangeBlock(v: VehicleSnapshot, modifier: Modifier) {
             },
             style = ZoomType.hero.copy(color = c.text),
         )
-        Spacer(Modifier.height(if (v.hasFuel) 4.dp else 10.dp))
+        Spacer(Modifier.height(if (v.hasFuel) 6.dp else 10.dp))
+
         if (v.hasFuel) {
-            val evStyle = ZoomType.footnote.num().copy(
-                color = if (v.charging) c.positive else c.text,
-                fontWeight = FontWeight.SemiBold,
-            )
-            val fuelStyle = ZoomType.footnote.num().copy(
-                color = c.text2,
-                fontWeight = FontWeight.Medium,
-            )
-            val dotStyle = ZoomType.footnote.copy(color = c.text3)
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                BatteryGlyph(v.socDsp / 100f, c)
-                Spacer(Modifier.width(6.dp))
-                BasicText(
-                    "${v.socDsp}%",
-                    Modifier.width(40.dp),
-                    maxLines = 1,
-                    softWrap = false,
-                    style = evStyle,
-                )
-                BasicText("·", style = dotStyle)
-                Spacer(Modifier.width(6.dp))
-                BasicText("${v.remainedPowerMile}km", maxLines = 1, softWrap = false, style = evStyle)
+            val evClr = if (v.charging) c.positive else c.ink
+            val evBarClr = if (v.charging) c.positive else c.live
+            // 统一电与油图标的 20dp 徽章底框与 14dp 矢量尺寸
+            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        Modifier
+                            .size(20.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(if (v.charging) c.positive.copy(alpha = 0.16f) else c.accentSoft),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        ZoomIcon(ZoomIcons.Energy, Modifier.size(13.dp), evClr, scaleWithUser = false)
+                    }
+                    Spacer(Modifier.width(7.dp))
+                    BasicText(
+                        "${v.socDsp}% · ${v.remainedPowerMile} km",
+                        maxLines = 1,
+                        softWrap = false,
+                        style = ZoomType.caption.num().copy(
+                            color = if (v.charging) c.positive else c.text,
+                            fontWeight = FontWeight.SemiBold,
+                        ),
+                    )
+                }
+                EnergyTrackBar(v.socDsp / 100f, evBarClr, c.well, Modifier.width(136.dp))
             }
-            Spacer(Modifier.height(4.dp))
+            Spacer(Modifier.height(7.dp))
             val fuelPct = v.fuelPercent
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                FuelGlyph((fuelPct ?: 100) / 100f, c)
-                Spacer(Modifier.width(6.dp))
-                BasicText(
-                    fuelPct?.let { "$it%" } ?: "—",
-                    Modifier.width(40.dp),
-                    maxLines = 1,
-                    softWrap = false,
-                    style = fuelStyle,
-                )
-                BasicText("·", style = dotStyle)
-                Spacer(Modifier.width(6.dp))
-                BasicText("${v.remainedOilMile}km", maxLines = 1, softWrap = false, style = fuelStyle)
+            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        Modifier
+                            .size(20.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(fuelAccent.copy(alpha = 0.16f)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        FuelPumpIcon(fuelAccent, Modifier.size(13.dp))
+                    }
+                    Spacer(Modifier.width(7.dp))
+                    BasicText(
+                        "${fuelPct?.let { "$it%" } ?: "—"} · ${v.remainedOilMile} km",
+                        maxLines = 1,
+                        softWrap = false,
+                        style = ZoomType.caption.num().copy(color = c.text2, fontWeight = FontWeight.Medium),
+                    )
+                }
+                EnergyTrackBar((fuelPct ?: 0) / 100f, fuelAccent, c.well, Modifier.width(136.dp))
             }
         } else {
-            // 纯电车型用细长电量条 + 柔和百分比，呼应上方细体续航数字，避免生硬突兀。
             Row(verticalAlignment = Alignment.CenterVertically) {
-                val level = (v.socDsp / 100f).coerceIn(0f, 1f)
-                val fill = if (v.charging) c.positive else c.tint
-                Canvas(Modifier.size(64.dp, 4.dp)) {
-                    val r = size.height / 2f
-                    drawRoundRect(
-                        color = c.line,
-                        size = size,
-                        cornerRadius = CornerRadius(r, r),
-                    )
-                    val w = (size.width * level).coerceAtLeast(if (level > 0f) size.height else 0f)
-                    if (w > 0f) {
-                        drawRoundRect(
-                            color = fill,
-                            size = Size(w, size.height),
-                            cornerRadius = CornerRadius(r, r),
-                        )
-                    }
-                }
+                EnergyTrackBar(
+                    v.socDsp / 100f,
+                    if (v.charging) c.positive else c.live,
+                    c.well,
+                    Modifier.width(120.dp),
+                )
                 Spacer(Modifier.width(8.dp))
                 BasicText(
                     "${v.socDsp}%",
                     style = ZoomType.footnote.num().copy(
                         color = if (v.charging) c.positive else c.text2,
-                        fontWeight = FontWeight.Medium,
+                        fontWeight = FontWeight.SemiBold,
                     ),
                 )
             }
@@ -692,348 +1366,861 @@ private fun RangeBlock(v: VehicleSnapshot, modifier: Modifier) {
     }
 }
 
-/** 车况 `totalOdometer` 是带一位小数的公里数（如 16157.6），首页只给整公里、千分位。没同步到就不显示。 */
-internal fun odometerKm(raw: String): String? {
-    val km = raw.filter { it.isDigit() || it == '.' }.toDoubleOrNull() ?: return null
-    if (km <= 0.0) return null
-    return "%,d".format(Locale.ROOT, km.toLong())
-}
-
-private fun channelLabel(ble: BleLinkState): String = when (ble) {
-    BleLinkState.Connected -> "近车蓝牙"
-    BleLinkState.Nearby -> "已靠近"
-    else -> "云端控车"
-}
-
 @Composable
-private fun BatteryGlyph(level: Float, c: ZoomColors) {
-    Canvas(Modifier.size(25.dp, 11.dp)) {
-        val bw = 22.dp.toPx()
-        val sw = 1.4.dp.toPx()
-        drawRoundRect(
-            c.text2,
-            topLeft = Offset(sw / 2, sw / 2),
-            size = Size(bw - sw, size.height - sw),
-            cornerRadius = CornerRadius(3.5.dp.toPx()),
-            style = Stroke(sw),
-        )
-        val inset = sw + 1.2.dp.toPx()
-        drawRoundRect(
-            c.text,
-            topLeft = Offset(inset, inset),
-            size = Size((bw - inset * 2) * level.coerceIn(0f, 1f), size.height - inset * 2),
-            cornerRadius = CornerRadius(1.5.dp.toPx()),
-        )
-        drawRoundRect(
-            c.text2,
-            topLeft = Offset(bw + 0.6.dp.toPx(), 3.dp.toPx()),
-            size = Size(1.6.dp.toPx(), size.height - 6.dp.toPx()),
-            cornerRadius = CornerRadius(1.dp.toPx()),
-        )
-    }
-}
-
-@Composable
-private fun FuelGlyph(level: Float, c: ZoomColors) {
-    Canvas(Modifier.size(25.dp, 15.dp)) {
-        val sw = 1.4.dp.toPx()
-        val stroke = Stroke(sw, cap = StrokeCap.Round, join = StrokeJoin.Round)
-        val bodyLeft = 5.dp.toPx()
-        val bodyTop = 1.5.dp.toPx()
-        val bodyW = 9.5.dp.toPx()
-        val bodyH = 12.dp.toPx()
-
-        // 加油机机身
-        drawRoundRect(
-            color = c.text2,
-            topLeft = Offset(bodyLeft, bodyTop),
-            size = Size(bodyW, bodyH),
-            cornerRadius = CornerRadius(2.dp.toPx()),
-            style = stroke,
-        )
-        // 底座横线
-        drawLine(
-            color = c.text2,
-            start = Offset(3.5.dp.toPx(), bodyTop + bodyH),
-            end = Offset(bodyLeft + bodyW + 1.5.dp.toPx(), bodyTop + bodyH),
-            strokeWidth = sw,
-            cap = StrokeCap.Round,
-        )
-        // 顶部油表窗
-        drawRoundRect(
-            color = c.text2,
-            topLeft = Offset(bodyLeft + 2.dp.toPx(), bodyTop + 2.2.dp.toPx()),
-            size = Size(bodyW - 4.dp.toPx(), 3.dp.toPx()),
-            cornerRadius = CornerRadius(0.8.dp.toPx()),
-        )
-        // 机身下方按油量比例填充的油量条
-        val barMaxW = bodyW - 4.dp.toPx()
-        val barW = (barMaxW * level.coerceIn(0f, 1f)).coerceAtLeast(1.2.dp.toPx())
-        drawRoundRect(
-            color = c.ink,
-            topLeft = Offset(bodyLeft + 2.dp.toPx(), bodyTop + 7.4.dp.toPx()),
-            size = Size(barW, 2.2.dp.toPx()),
-            cornerRadius = CornerRadius(0.8.dp.toPx()),
-        )
-        // 右侧油管与油枪
-        val hose = Path().apply {
-            val rightX = bodyLeft + bodyW
-            moveTo(rightX, bodyTop + 4.4.dp.toPx())
-            lineTo(rightX + 2.1.dp.toPx(), bodyTop + 4.4.dp.toPx())
-            lineTo(rightX + 2.1.dp.toPx(), bodyTop + 9.4.dp.toPx())
-            lineTo(rightX + 5.0.dp.toPx(), bodyTop + 9.4.dp.toPx())
-            lineTo(rightX + 5.0.dp.toPx(), bodyTop + 3.0.dp.toPx())
-            lineTo(rightX + 3.4.dp.toPx(), bodyTop + 1.1.dp.toPx())
-        }
-        drawPath(hose, color = c.text2, style = Stroke(1.3.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
-    }
-}
-
-private fun chargeNote(v: VehicleSnapshot): String = when {
-    v.charging -> formatPower(v.chargePower)?.let { "充电中 · $it" } ?: "充电中"
-    v.gunConnected -> "已插枪 · 未开始充电"
-    !v.chargeTasksSynced -> "预约未同步"
-    v.chargeReserveOn -> "预约 ${v.chargeWindowText}"
-    v.chargeWindowText.isNotBlank() -> "未启用 · ${v.chargeWindowText}"
-    else -> "未预约充电"
-}
-
-/**
- * 五个圆钮，状态原地变化，界面高度不随状态跳。
- *
- * 锁是单钮切换：按当前显示态发反操作。显示态可能落后（刚回前台时尤其），
- * 反方向（显示已锁、其实没锁）会把「想锁车」变成解锁，所以显示态不可信时
- * AppViewModel.toggleLock 会先现读一次再决定发不发。
- */
-@Composable
-private fun QuickRow(
-    v: VehicleSnapshot,
-    busy: Quick?,
-    popKey: Quick?,
-    popToken: Int,
-    onTap: (Quick, ControlCmd) -> Unit,
-    onFind: () -> Unit,
+private fun EnergyTrackBar(
+    progress: Float,
+    fill: Color,
+    track: Color,
+    modifier: Modifier = Modifier,
 ) {
-    val locked = v.doorsLocked
-    val winOpen = !v.windowsClosed
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .padding(top = 4.dp, start = 2.dp, end = 2.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
+    val p = progress.coerceIn(0f, 1f)
+    Box(
+        modifier
+            .height(3.5.dp)
+            .clip(CircleShape)
+            .background(track),
     ) {
-        QuickButton(
-            icon = ZoomIcons.LockFill,
-            altIcon = ZoomIcons.Unlock,
-            label = if (locked) "已锁" else "已解锁",
-            alt = !locked,
-            warn = !locked,
-            busy = busy == Quick.Lock,
-            pop = if (popKey == Quick.Lock) popToken else 0,
-            onClick = { onTap(Quick.Lock, if (locked) ControlCmd.UnLockDoor else ControlCmd.LockDoor) },
-        )
-        QuickButton(
-            icon = ZoomIcons.Ac,
-            altIcon = ZoomIcons.AcFill,
-            spinAlt = true,
-            label = if (v.airOn) "${v.airTempText.ifBlank { "—" }}°" else "空调",
-            alt = v.airOn,
-            on = v.airOn,
-            busy = busy == Quick.Ac,
-            pop = if (popKey == Quick.Ac) popToken else 0,
-            onClick = { onTap(Quick.Ac, if (v.airOn) ControlCmd.CloseAir else ControlCmd.OpenAir) },
-        )
-        QuickButton(
-            icon = ZoomIcons.Win,
-            altIcon = ZoomIcons.WinFill,
-            label = if (winOpen) "已打开" else "车窗",
-            alt = winOpen,
-            on = winOpen,
-            busy = busy == Quick.Window,
-            pop = if (popKey == Quick.Window) popToken else 0,
-            onClick = { onTap(Quick.Window, if (winOpen) ControlCmd.CloseWindow else ControlCmd.OpenWindow) },
-        )
-        QuickButton(
-            icon = ZoomIcons.Trunk,
-            label = if (v.trunkOpen) "已打开" else "尾门",
-            alt = v.trunkOpen,
-            on = v.trunkOpen,
-            busy = busy == Quick.Trunk,
-            pop = if (popKey == Quick.Trunk) popToken else 0,
-            onClick = { onTap(Quick.Trunk, if (v.trunkOpen) ControlCmd.CloseTrunk else ControlCmd.OpenTrunk) },
-        )
-        QuickButton(
-            icon = ZoomIcons.Find,
-            label = "寻车",
-            busy = busy == Quick.Find,
-            pop = if (popKey == Quick.Find) popToken else 0,
-            onClick = onFind,
-        )
-    }
-}
-
-@Composable
-private fun QuickButton(
-    icon: ImageVector,
-    label: String,
-    onClick: () -> Unit,
-    altIcon: ImageVector = icon,
-    spinAlt: Boolean = false,
-    alt: Boolean = false,
-    on: Boolean = false,
-    warn: Boolean = false,
-    busy: Boolean = false,
-    pop: Int = 0,
-) {
-    val c = ZoomTheme.colors
-    val source = remember { MutableInteractionSource() }
-    val pressed by source.collectIsPressedAsState()
-    val press by animateFloatAsState(
-        if (pressed) 0.88f else 1f,
-        if (pressed) tween(120, easing = ZoomEase) else spring(dampingRatio = 0.45f, stiffness = Spring.StiffnessMediumLow),
-        label = "qpress",
-    )
-    val popScale = remember { Animatable(1f) }
-    LaunchedEffect(pop) {
-        if (pop == 0) return@LaunchedEffect
-        popScale.animateTo(1f, keyframes { durationMillis = 550; 1f at 0; 1.1f at 190; 1f at 550 })
-    }
-    val swap by animateFloatAsState(
-        if (alt) 1f else 0f,
-        spring(dampingRatio = 0.55f, stiffness = Spring.StiffnessLow),
-        label = "qswap",
-    )
-    val tone = when {
-        on -> c.live
-        warn -> c.attn
-        else -> Color.Transparent
-    }
-    val fill by androidx.compose.animation.animateColorAsState(
-        when {
-            on -> c.live
-            warn -> c.attn.copy(alpha = 0.16f)
-            else -> Color.Transparent
-        },
-        tween(350, easing = ZoomEase),
-        label = "qfill",
-    )
-    val fg by androidx.compose.animation.animateColorAsState(
-        when {
-            on -> c.onLive
-            warn -> c.attn
-            else -> c.text
-        },
-        tween(350, easing = ZoomEase),
-        label = "qfg",
-    )
-    val loop = rememberInfiniteTransition(label = "q")
-    val ring by loop.animateFloat(0f, 360f, infiniteRepeatable(tween(900, easing = LinearEasing)), label = "ring")
-    val fan by loop.animateFloat(0f, 360f, infiniteRepeatable(tween(2600, easing = LinearEasing)), label = "fan")
-    val ringAlpha by animateFloatAsState(if (busy) 1f else 0f, tween(300, easing = ZoomEase), label = "ringA")
-    val ringColor = when {
-        on -> c.text
-        warn -> c.attn
-        else -> c.live
-    }
-
-    Column(
-        Modifier.clickable(interactionSource = source, indication = null, onClick = onClick),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        // 光晕和转圈外圈都比按钮大 6dp，直接画出边界，不占布局，五个钮才排得下。
         Box(
             Modifier
-                .size(60.dp)
-                .graphicsLayer {
-                    val s = press * popScale.value
-                    scaleX = s
-                    scaleY = s
-                }
-                .drawBehind {
-                    if (on) drawCircle(tone.copy(alpha = 0.13f), radius = 36.dp.toPx())
-                },
-            contentAlignment = Alignment.Center,
-        ) {
-            Box(
-                Modifier
-                    .size(60.dp)
-                    .then(
-                        if (on || warn) {
-                            Modifier
-                                .clip(CircleShape)
-                                .background(fill)
-                                .then(if (warn) Modifier.border(1.dp, c.attn.copy(alpha = 0.42f), CircleShape) else Modifier)
-                        } else {
-                            Modifier.zoomSurface(c, 30.dp)
-                        },
-                    ),
-                contentAlignment = Alignment.Center,
-            ) {
-                ZoomIcon(
-                    icon,
+                .fillMaxWidth(p)
+                .fillMaxHeight()
+                .clip(CircleShape)
+                .background(fill),
+        )
+    }
+}
+
+@Composable
+private fun FuelPumpIcon(tint: Color, modifier: Modifier = Modifier) {
+    Canvas(modifier) {
+        val sw = size.minDimension * 0.11f
+        val stroke = Stroke(sw, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        val bl = size.width * 0.18f
+        val bt = size.height * 0.12f
+        val bw = size.width * 0.46f
+        val bh = size.height * 0.76f
+        drawRoundRect(
+            color = tint,
+            topLeft = Offset(bl, bt),
+            size = Size(bw, bh),
+            cornerRadius = CornerRadius(sw),
+            style = stroke,
+        )
+        drawRoundRect(
+            color = tint,
+            topLeft = Offset(bl + bw * 0.22f, bt + bh * 0.16f),
+            size = Size(bw * 0.56f, bh * 0.24f),
+            cornerRadius = CornerRadius(sw * 0.5f),
+        )
+        val hose = Path().apply {
+            val rx = bl + bw
+            moveTo(rx, bt + bh * 0.35f)
+            lineTo(rx + size.width * 0.16f, bt + bh * 0.35f)
+            lineTo(rx + size.width * 0.16f, bt + bh * 0.78f)
+            lineTo(rx + size.width * 0.28f, bt + bh * 0.78f)
+            lineTo(rx + size.width * 0.28f, bt + bh * 0.20f)
+        }
+        drawPath(hose, tint, style = stroke)
+    }
+}
+
+private data class QuickButtonView(
+    val icon: ImageVector,
+    val title: String,
+    val sub: String,
+    val active: Boolean,
+    val warn: Boolean,
+)
+
+private fun WidgetButton.toQuickView(v: VehicleSnapshot): QuickButtonView = when (this) {
+    WidgetButton.LockToggle -> {
+        val locked = v.doorsLocked
+        QuickButtonView(
+            icon = if (locked) ZoomIcons.LockFill else ZoomIcons.Unlock,
+            title = if (locked) "已锁" else "已解锁",
+            sub = if (locked) "点击解锁" else "点击锁车",
+            active = locked,
+            warn = !locked,
+        )
+    }
+    WidgetButton.AirToggle -> QuickButtonView(
+        icon = if (v.airOn) ZoomIcons.AcFill else ZoomIcons.Ac,
+        title = if (v.airOn) "${v.airTempText.ifBlank { "24" }}°" else "空调",
+        sub = if (v.airOn) "运行中" else "已关闭",
+        active = v.airOn,
+        warn = false,
+    )
+    WidgetButton.WindowToggle -> {
+        val open = v.windowsOpen
+        QuickButtonView(
+            icon = if (open) ZoomIcons.WinFill else ZoomIcons.Win,
+            title = if (open) "车窗开" else "车窗",
+            sub = if (open) "点击关闭" else "四窗关闭",
+            active = open,
+            warn = open,
+        )
+    }
+    WidgetButton.WindowSlit -> QuickButtonView(
+        icon = ZoomIcons.Air,
+        title = "留缝",
+        sub = "一键透气",
+        active = false,
+        warn = false,
+    )
+    WidgetButton.TrunkToggle -> QuickButtonView(
+        icon = ZoomIcons.Trunk,
+        title = if (v.trunkOpen) "尾门开" else "尾门",
+        sub = if (v.trunkOpen) "点击关闭" else "已关闭",
+        active = v.trunkOpen,
+        warn = v.trunkOpen,
+    )
+    WidgetButton.SunroofToggle -> QuickButtonView(
+        icon = if (v.sunroofOpen) ZoomIcons.RoofFill else ZoomIcons.Roof,
+        title = if (v.sunroofOpen) "遮阳帘开" else "遮阳帘",
+        sub = if (v.sunroofOpen) "已展开" else "已闭合",
+        active = v.sunroofOpen,
+        warn = false,
+    )
+    WidgetButton.SentryToggle -> {
+        val on = v.sentry == 1
+        QuickButtonView(
+            icon = if (on) ZoomIcons.ShieldFill else ZoomIcons.Shield,
+            title = "哨兵",
+            sub = if (on) "守护中" else "已关闭",
+            active = on,
+            warn = false,
+        )
+    }
+    WidgetButton.FindCar -> QuickButtonView(ZoomIcons.Find, "寻车", "闪灯鸣笛", false, false)
+    WidgetButton.FlashLight -> QuickButtonView(ZoomIcons.Flash, "闪灯", "静音寻车", false, false)
+    WidgetButton.Whistle -> QuickButtonView(ZoomIcons.Horn, "鸣笛", "仅响喇叭", false, false)
+    WidgetButton.FrontDefrost -> QuickButtonView(
+        icon = if (v.frontDefrostOn) ZoomIcons.DefrostFill else ZoomIcons.Defrost,
+        title = "前除霜",
+        sub = if (v.frontDefrostOn) "开启中" else "点击开启",
+        active = v.frontDefrostOn,
+        warn = false,
+    )
+    WidgetButton.RearDefrost -> QuickButtonView(
+        icon = if (v.rearDefrostOn) ZoomIcons.RearDefrostFill else ZoomIcons.RearDefrost,
+        title = "后除霜",
+        sub = if (v.rearDefrostOn) "开启中" else "点击开启",
+        active = v.rearDefrostOn,
+        warn = false,
+    )
+    WidgetButton.UnlockChargeGun -> QuickButtonView(
+        icon = ZoomIcons.Energy,
+        title = "解锁枪",
+        sub = if (v.gunConnected) "已插枪" else "未插枪",
+        active = v.gunConnected,
+        warn = false,
+    )
+}
+
+@Composable
+private fun QuickModuleCard(
+    v: VehicleSnapshot,
+    slots: List<WidgetButton>,
+    busy: QuickKey?,
+    popKey: QuickKey?,
+    popToken: Int,
+    reorderMode: Boolean,
+    canMovePrev: Boolean,
+    canMoveNext: Boolean,
+    onMovePrev: () -> Unit,
+    onMoveNext: () -> Unit,
+    onTapQuick: (WidgetButton) -> Unit,
+    onReorderQuick: (List<WidgetButton>) -> Unit,
+    onEditQuick: () -> Unit,
+) {
+    val c = ZoomTheme.colors
+    val d = ZoomTheme.dimens
+    val haptic = LocalHapticFeedback.current
+    val normalized = QuickButtons.normalize(slots)
+    val len = normalized.size
+    val currentSlots by rememberUpdatedState(normalized)
+    val slotBounds = remember { mutableStateMapOf<WidgetButton, Rect>() }
+    var draggingBtn by remember { mutableStateOf<WidgetButton?>(null) }
+    var dragDelta by remember { mutableStateOf(Offset.Zero) }
+
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .zoomSurface(c, d.rCard)
+            .padding(d.cardPad),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            BasicText("快捷控车", style = ZoomType.subhead.copy(color = c.text2, fontWeight = FontWeight.SemiBold))
+            Spacer(Modifier.width(8.dp))
+            BasicText("长按可拖拽", style = ZoomType.caption.copy(color = c.text3))
+            Spacer(Modifier.weight(1f))
+            if (reorderMode) {
+                ReorderArrows(canMovePrev, canMoveNext, onMovePrev, onMoveNext)
+            } else {
+                Box(
                     Modifier
-                        .size(25.dp)
-                        .graphicsLayer {
-                            alpha = 1f - swap.coerceIn(0f, 1f)
-                            val s = 1f - 0.5f * swap
-                            scaleX = s
-                            scaleY = s
-                            rotationZ = 35f * swap
-                        },
-                    fg,
-                )
-                if (altIcon !== icon || alt) {
-                    ZoomIcon(
-                        altIcon,
-                        Modifier
-                            .size(25.dp)
-                            .graphicsLayer {
-                                alpha = swap.coerceIn(0f, 1f)
-                                val s = 0.5f + 0.5f * swap
-                                scaleX = s
-                                scaleY = s
-                                rotationZ = -35f * (1f - swap) + if (spinAlt && alt) fan else 0f
-                            },
-                        fg,
+                        .clip(CircleShape)
+                        .background(c.well)
+                        .clickable(onClick = onEditQuick)
+                        .padding(horizontal = 9.dp, vertical = 4.dp),
+                ) {
+                    BasicText(
+                        "自定义 ${len}项 ›",
+                        style = ZoomType.caption.copy(color = c.ink, fontWeight = FontWeight.SemiBold),
                     )
                 }
             }
-            if (ringAlpha > 0f) {
-                Canvas(Modifier.size(60.dp)) {
-                    val w = 2.5.dp.toPx()
-                    val r = size.minDimension / 2f + 6.dp.toPx() - w / 2f
-                    rotate(ring) {
-                        drawArc(
-                            Brush.sweepGradient(
-                                0f to Color.Transparent,
-                                0.55f to Color.Transparent,
-                                0.78f to ringColor.copy(alpha = 0.35f * ringAlpha),
-                                0.99f to ringColor.copy(alpha = ringAlpha),
-                                1f to Color.Transparent,
-                            ),
-                            startAngle = 0f,
-                            sweepAngle = 360f,
-                            useCenter = false,
-                            topLeft = Offset(center.x - r, center.y - r),
-                            size = Size(r * 2, r * 2),
-                            style = Stroke(w),
+        }
+
+        // 前两项（当总数是 2, 4, 5, 7, 8）展示为宽卡，其余排成紧凑三列网格
+        val rows = remember(normalized) {
+            val useTopWidePair = len == 2 || len == 4 || len == 5 || len == 7 || len == 8
+            val wideTailPair = len == 7
+            val out = mutableListOf<Pair<Boolean, List<WidgetButton>>>()
+            if (useTopWidePair) {
+                out.add(true to normalized.take(2))
+                val mid = if (wideTailPair) normalized.subList(2, 5) else normalized.drop(2)
+                mid.chunked(3).forEach { chunk -> out.add(false to chunk) }
+                if (wideTailPair) {
+                    out.add(true to normalized.takeLast(2))
+                }
+            } else {
+                normalized.chunked(3).forEach { chunk -> out.add(false to chunk) }
+            }
+            out
+        }
+
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            rows.forEach { (isWideRow, rowBtns) ->
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    rowBtns.forEach { btn ->
+                        val qKey = btn.toQuickKey()
+                        val view = btn.toQuickView(v)
+                        val isBtnBusy = busy == qKey
+                        val isDragging = draggingBtn == btn
+                        val isLockedBtn = btn == WidgetButton.LockToggle
+
+                        QuickTileButton(
+                            view = view,
+                            isWide = isWideRow,
+                            isLockActive = isLockedBtn && view.active,
+                            busy = isBtnBusy,
+                            pop = if (popKey == qKey) popToken else 0,
+                            isDragging = isDragging,
+                            dragDelta = if (isDragging) dragDelta else Offset.Zero,
+                            modifier = Modifier
+                                .weight(1f)
+                                .zIndex(if (isDragging) 10f else 0f)
+                                .onGloballyPositioned { coords -> slotBounds[btn] = coords.boundsInRoot() }
+                                .pointerInput(btn, currentSlots) {
+                                    detectDragGesturesAfterLongPress(
+                                        onDragStart = {
+                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            draggingBtn = btn
+                                            dragDelta = Offset.Zero
+                                        },
+                                        onDrag = { change, amount ->
+                                            change.consume()
+                                            dragDelta += amount
+                                            val srcRect = slotBounds[btn] ?: return@detectDragGesturesAfterLongPress
+                                            val center = srcRect.center + dragDelta
+                                            val target = slotBounds.entries.firstOrNull { (k, rect) ->
+                                                k != btn && rect.contains(center)
+                                            }?.key ?: return@detectDragGesturesAfterLongPress
+                                            val list = currentSlots.toMutableList()
+                                            val from = list.indexOf(btn)
+                                            val to = list.indexOf(target)
+                                            if (from in list.indices && to in list.indices && from != to) {
+                                                val moved = list.removeAt(from)
+                                                list.add(to, moved)
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                onReorderQuick(list)
+                                            }
+                                        },
+                                        onDragEnd = {
+                                            draggingBtn = null
+                                            dragDelta = Offset.Zero
+                                        },
+                                        onDragCancel = {
+                                            draggingBtn = null
+                                            dragDelta = Offset.Zero
+                                        },
+                                    )
+                                },
+                            onClick = { onTapQuick(btn) },
                         )
+                    }
+                    if (!isWideRow && rowBtns.size < 3) {
+                        repeat(3 - rowBtns.size) { Spacer(Modifier.weight(1f)) }
                     }
                 }
             }
         }
-        AnimatedText(
-            label,
-            ZoomType.footnote.copy(
-                color = when {
-                    on -> c.ink
-                    warn -> c.attn
-                    else -> c.text2
-                },
-            ),
+    }
+}
+
+@Composable
+private fun QuickTileButton(
+    view: QuickButtonView,
+    isWide: Boolean,
+    isLockActive: Boolean,
+    busy: Boolean,
+    pop: Int,
+    isDragging: Boolean,
+    dragDelta: Offset,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    val c = ZoomTheme.colors
+    val r = ZoomTheme.dimens.rCtl
+    val shape = RoundedCornerShape(r)
+    val source = remember { MutableInteractionSource() }
+    val pressed by source.collectIsPressedAsState()
+    val pressScale by animateFloatAsState(
+        if (pressed) 0.96f else 1f,
+        tween(120, easing = ZoomEase),
+        label = "qtilepress",
+    )
+    val popScale = remember { Animatable(1f) }
+    LaunchedEffect(pop) {
+        if (pop == 0) return@LaunchedEffect
+        popScale.animateTo(1f, keyframes { durationMillis = 480; 1f at 0; 1.07f at 160; 1f at 480 })
+    }
+    val bg = when {
+        view.warn -> c.attn.copy(alpha = 0.13f)
+        view.active -> c.accentSoft
+        else -> c.well
+    }
+    val bd = when {
+        isDragging -> c.ink
+        view.warn -> c.attn.copy(alpha = 0.45f)
+        view.active -> c.accentRim
+        else -> c.cardBd
+    }
+    val iconTint = when {
+        view.warn -> c.attn
+        view.active -> c.ink
+        else -> c.text2
+    }
+    val dotColor = when {
+        view.warn -> c.attn
+        isLockActive -> c.positive
+        view.active -> c.ink
+        else -> c.cardBd
+    }
+
+    Box(
+        modifier
+            .graphicsLayer {
+                val s = if (isDragging) 1.04f else pressScale * popScale.value
+                scaleX = s
+                scaleY = s
+                if (isDragging) {
+                    translationX = dragDelta.x
+                    translationY = dragDelta.y
+                }
+            }
+            .clip(shape)
+            .background(bg)
+            .border(if (isDragging) 1.5.dp else 1.dp, bd, shape)
+            .clickable(interactionSource = source, indication = null, onClick = onClick)
+            .padding(horizontal = if (isWide) 12.dp else 8.dp, vertical = if (isWide) 11.dp else 10.dp),
+    ) {
+        if (isWide) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                ZoomIcon(view.icon, Modifier.size(20.dp), iconTint)
+                Spacer(Modifier.width(10.dp))
+                Column(Modifier.weight(1f)) {
+                    BasicText(
+                        view.title,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        style = ZoomType.subhead.copy(
+                            color = if (view.active) c.ink else c.text,
+                            fontWeight = FontWeight.SemiBold,
+                        ),
+                    )
+                    BasicText(
+                        view.sub,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        style = ZoomType.caption.copy(
+                            color = if (view.warn) c.attn else c.text3,
+                        ),
+                    )
+                }
+                Spacer(Modifier.width(6.dp))
+                Box(
+                    Modifier
+                        .size(7.dp)
+                        .clip(CircleShape)
+                        .background(dotColor),
+                )
+            }
+        } else {
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center,
+            ) {
+                ZoomIcon(view.icon, Modifier.size(17.dp), iconTint)
+                Spacer(Modifier.width(5.dp))
+                BasicText(
+                    view.title,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    style = ZoomType.caption.copy(
+                        color = if (view.warn) c.attn else if (view.active) c.ink else c.text,
+                        fontWeight = FontWeight.SemiBold,
+                    ),
+                )
+            }
+        }
+        if (busy) {
+            Box(
+                Modifier
+                    .align(Alignment.TopEnd)
+                    .size(5.dp)
+                    .clip(CircleShape)
+                    .background(c.ink),
+            )
+        }
+    }
+}
+
+@Composable
+private fun BentoModuleCard(
+    mod: HomeModule,
+    v: VehicleSnapshot,
+    bleRke: Boolean,
+    homeTemp: Int,
+    sentryBusy: Boolean,
+    reorderMode: Boolean,
+    canMovePrev: Boolean,
+    canMoveNext: Boolean,
+    onMovePrev: () -> Unit,
+    onMoveNext: () -> Unit,
+    onStepTemp: (Int) -> Unit,
+    onToggleAc: () -> Unit,
+    onToggleSentry: (Boolean) -> Unit,
+    onClick: () -> Unit,
+) {
+    val c = ZoomTheme.colors
+    val d = ZoomTheme.dimens
+    val shape = RoundedCornerShape(d.rCard)
+    val iconBox = (32f * d.iconScale.coerceIn(0.88f, 1.24f)).dp
+
+    Column(
+        Modifier
+            .fillMaxSize()
+            .defaultMinSize(minHeight = 120.dp)
+            .clip(shape)
+            .zoomSurface(c, d.rCard)
+            .clickable(onClick = onClick)
+            .padding(d.cardPad),
+        verticalArrangement = Arrangement.SpaceBetween,
+    ) {
+        when (mod) {
+            HomeModule.Climate -> {
+                val pct = ((homeTemp - 18f) / 14f).coerceIn(0.08f, 1f)
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        Modifier
+                            .size(iconBox)
+                            .clip(RoundedCornerShape(d.rXs))
+                            .background(c.well),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        ZoomIcon(
+                            if (v.airOn) ZoomIcons.AcFill else ZoomIcons.Ac,
+                            Modifier.size(18.dp),
+                            if (v.airOn) c.ink else c.text2,
+                        )
+                    }
+                    Spacer(Modifier.weight(1f))
+                    if (reorderMode) {
+                        ReorderArrows(canMovePrev, canMoveNext, onMovePrev, onMoveNext)
+                    } else {
+                        Box(
+                            Modifier
+                                .clip(CircleShape)
+                                .background(if (v.airOn) c.accentSoft else c.well)
+                                .clickable(onClick = onToggleAc)
+                                .padding(horizontal = 7.dp, vertical = 3.dp),
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Box(
+                                    Modifier
+                                        .size(5.dp)
+                                        .clip(CircleShape)
+                                        .background(if (v.airOn) c.ink else c.text3),
+                                )
+                                BasicText(
+                                    if (v.airOn) "运行中" else "关闭",
+                                    style = ZoomType.caption.copy(
+                                        color = if (v.airOn) c.ink else c.text3,
+                                        fontWeight = FontWeight.Medium,
+                                    ),
+                                )
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                Column {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Box(
+                            Modifier
+                                .size(26.dp)
+                                .clip(RoundedCornerShape(7.dp))
+                                .background(c.well)
+                                .clickable { onStepTemp(-1) },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            BasicText("−", style = ZoomType.subhead.copy(color = c.text, fontWeight = FontWeight.Bold))
+                        }
+                        BasicText(
+                            if (v.airOn) "${homeTemp}°" else "${v.vehicleTemperature.ifBlank { "$homeTemp" }}°",
+                            style = ZoomType.title2.num().copy(
+                                color = if (v.airOn) c.ink else c.text,
+                                fontSize = 21.sp,
+                                fontWeight = FontWeight.Medium,
+                            ),
+                        )
+                        Box(
+                            Modifier
+                                .size(26.dp)
+                                .clip(RoundedCornerShape(7.dp))
+                                .background(c.well)
+                                .clickable { onStepTemp(1) },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            BasicText("+", style = ZoomType.subhead.copy(color = c.text, fontWeight = FontWeight.Bold))
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    EnergyTrackBar(if (v.airOn) pct else 0.35f, if (v.airOn) c.live else c.text3.copy(alpha = 0.45f), c.well, Modifier.fillMaxWidth())
+                    Spacer(Modifier.height(6.dp))
+                    BasicText(
+                        if (v.airOn) "空调 · 净化${if (v.purifierOn) "开" else "关"}" else "空调 · 已关闭",
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        style = ZoomType.caption.copy(color = c.text2),
+                    )
+                }
+            }
+            HomeModule.Energy -> {
+                ModuleHeader(
+                    icon = ZoomIcons.Energy,
+                    iconTint = if (v.charging) c.positive else c.text2,
+                    iconBox = iconBox,
+                    reorderMode = reorderMode,
+                    canMovePrev = canMovePrev,
+                    canMoveNext = canMoveNext,
+                    onMovePrev = onMovePrev,
+                    onMoveNext = onMoveNext,
+                    trailingText = if (v.charging) "快充中" else "能量",
+                    trailingAccent = v.charging,
+                    trailingColor = if (v.charging) c.positive else c.text3,
+                )
+                Spacer(Modifier.height(10.dp))
+                Column {
+                    BasicText(
+                        "${v.socDsp}%",
+                        style = ZoomType.title2.num().copy(color = c.text, fontSize = 22.sp, fontWeight = FontWeight.Medium),
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    EnergyTrackBar(v.socDsp / 100f, if (v.charging) c.positive else c.live, c.well, Modifier.fillMaxWidth())
+                    Spacer(Modifier.height(6.dp))
+                    BasicText(
+                        "充电 · ${chargeNote(v)}",
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        style = ZoomType.caption.copy(color = c.text2),
+                    )
+                }
+            }
+            HomeModule.Guard -> {
+                val sentryOn = v.sentry == 1
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        Modifier
+                            .size(iconBox)
+                            .clip(RoundedCornerShape(d.rXs))
+                            .background(c.well),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        ZoomIcon(
+                            if (sentryOn) ZoomIcons.ShieldFill else ZoomIcons.Shield,
+                            Modifier.size(18.dp),
+                            if (sentryOn) c.ink else c.text2,
+                        )
+                    }
+                    Spacer(Modifier.weight(1f))
+                    if (reorderMode) {
+                        ReorderArrows(canMovePrev, canMoveNext, onMovePrev, onMoveNext)
+                    } else {
+                        Box(Modifier.graphicsLayer { alpha = if (sentryBusy) 0.55f else 1f }) {
+                            ZoomSwitch(sentryOn) { onToggleSentry(!sentryOn) }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                Column {
+                    BasicText(
+                        if (sentryOn) "守护中" else "已关闭",
+                        style = ZoomType.title2.copy(
+                            color = if (sentryOn) c.ink else c.text,
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        ),
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    BasicText(
+                        if (sentryOn) "哨兵 · 灵敏度${listOf("低", "中", "高")[v.sentryLv.coerceIn(0, 2)]}" else "哨兵 · 点击开启守护",
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        style = ZoomType.caption.copy(color = c.text2),
+                    )
+                }
+            }
+            HomeModule.Control -> {
+                val hasWarn = !v.doorsLocked || !v.windowsClosed || v.trunkOpen
+                val summary = when {
+                    !v.doorsLocked -> "车门未锁"
+                    !v.windowsClosed -> "车窗开"
+                    v.trunkOpen -> "尾门打开"
+                    else -> "一切正常"
+                }
+                ModuleHeader(
+                    icon = ZoomIcons.Grid,
+                    iconTint = if (hasWarn) c.attn else c.text2,
+                    iconBox = iconBox,
+                    reorderMode = reorderMode,
+                    canMovePrev = canMovePrev,
+                    canMoveNext = canMoveNext,
+                    onMovePrev = onMovePrev,
+                    onMoveNext = onMoveNext,
+                    trailingText = if (bleRke) "近车单击 ›" else "全部 ›",
+                    trailingAccent = false,
+                    trailingColor = c.text3,
+                )
+                Spacer(Modifier.height(10.dp))
+                Column {
+                    BasicText(
+                        summary,
+                        style = ZoomType.title2.copy(
+                            color = if (hasWarn) c.attn else c.text,
+                            fontSize = 17.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        ),
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    BasicText(
+                        "控制 · 车窗 · 遮阳帘 · 尾门",
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        style = ZoomType.caption.copy(color = c.text2),
+                    )
+                }
+            }
+            HomeModule.Location -> {
+                ModuleHeader(
+                    icon = ZoomIcons.Pin,
+                    iconTint = c.ink,
+                    iconBox = iconBox,
+                    reorderMode = reorderMode,
+                    canMovePrev = canMovePrev,
+                    canMoveNext = canMoveNext,
+                    onMovePrev = onMovePrev,
+                    onMoveNext = onMoveNext,
+                    trailingText = "导航 ›",
+                    trailingAccent = true,
+                    trailingColor = c.ink,
+                )
+                Spacer(Modifier.height(10.dp))
+                Column {
+                    BasicText(
+                        v.address.ifBlank { "暂无定位" },
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        style = ZoomType.subhead.copy(color = c.text, fontWeight = FontWeight.SemiBold),
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    BasicText(
+                        if (v.validGps == 1) "位置 · GPS 有效" else "位置 · 定位可能陈旧",
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        style = ZoomType.caption.copy(color = c.text3),
+                    )
+                }
+            }
+            HomeModule.Health -> {
+                val tyres = v.health.tyres
+                val meanKpa = tyres.map { it.kpa }.filter { it > 0 }.takeIf { it.isNotEmpty() }?.average()?.toInt()
+                val healthWarn = v.health.synced && !v.health.allClear
+                ModuleHeader(
+                    icon = ZoomIcons.Heart,
+                    iconTint = if (healthWarn) c.alert else c.positive,
+                    iconBox = iconBox,
+                    reorderMode = reorderMode,
+                    canMovePrev = canMovePrev,
+                    canMoveNext = canMoveNext,
+                    onMovePrev = onMovePrev,
+                    onMoveNext = onMoveNext,
+                    trailingText = "报告 ›",
+                    trailingAccent = false,
+                    trailingColor = if (healthWarn) c.alert else c.text3,
+                )
+                Spacer(Modifier.height(10.dp))
+                Column {
+                    BasicText(
+                        when {
+                            !v.health.synced -> "待同步"
+                            healthWarn -> v.health.summary
+                            meanKpa != null -> "$meanKpa kPa"
+                            else -> "全部正常"
+                        },
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        style = ZoomType.title2.num().copy(
+                            color = if (healthWarn) c.alert else c.text,
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        ),
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    BasicText(
+                        if (!v.health.synced) "下拉同步车况后显示"
+                        else if (healthWarn) "点击查看异常处理详情"
+                        else "车况 · 报警位 ${v.health.alarms.size} 项无异常",
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        style = ZoomType.caption.copy(color = if (healthWarn) c.alert else c.text2),
+                    )
+                }
+            }
+            HomeModule.Quick -> Unit
+        }
+    }
+}
+
+@Composable
+private fun ModuleHeader(
+    icon: ImageVector,
+    iconTint: Color,
+    iconBox: Dp,
+    reorderMode: Boolean,
+    canMovePrev: Boolean,
+    canMoveNext: Boolean,
+    onMovePrev: () -> Unit,
+    onMoveNext: () -> Unit,
+    trailingText: String,
+    trailingAccent: Boolean,
+    trailingColor: Color,
+) {
+    val c = ZoomTheme.colors
+    val d = ZoomTheme.dimens
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Box(
             Modifier
-                .padding(top = 9.dp)
-                .height(16.dp),
+                .size(iconBox)
+                .clip(RoundedCornerShape(d.rXs))
+                .background(c.well),
+            contentAlignment = Alignment.Center,
+        ) {
+            ZoomIcon(icon, Modifier.size(18.dp), iconTint)
+        }
+        Spacer(Modifier.weight(1f))
+        if (reorderMode) {
+            ReorderArrows(canMovePrev, canMoveNext, onMovePrev, onMoveNext)
+        } else {
+            BasicText(
+                trailingText,
+                maxLines = 1,
+                style = ZoomType.caption.copy(
+                    color = trailingColor,
+                    fontWeight = if (trailingAccent) FontWeight.SemiBold else FontWeight.Medium,
+                ),
+            )
+        }
+    }
+}
+
+@Composable
+private fun ReorderArrows(
+    canPrev: Boolean,
+    canNext: Boolean,
+    onPrev: () -> Unit,
+    onNext: () -> Unit,
+) {
+    val c = ZoomTheme.colors
+    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        Box(
+            Modifier
+                .size(22.dp)
+                .clip(RoundedCornerShape(6.dp))
+                .background(c.well)
+                .clickable(enabled = canPrev, onClick = onPrev)
+                .graphicsLayer { alpha = if (canPrev) 1f else 0.3f },
+            contentAlignment = Alignment.Center,
+        ) {
+            BasicText("←", style = ZoomType.caption.copy(color = c.text, fontWeight = FontWeight.Bold))
+        }
+        Box(
+            Modifier
+                .size(22.dp)
+                .clip(RoundedCornerShape(6.dp))
+                .background(c.well)
+                .clickable(enabled = canNext, onClick = onNext)
+                .graphicsLayer { alpha = if (canNext) 1f else 0.3f },
+            contentAlignment = Alignment.Center,
+        ) {
+            BasicText("→", style = ZoomType.caption.copy(color = c.text, fontWeight = FontWeight.Bold))
+        }
+    }
+}
+
+@Composable
+private fun ModuleReorderFooter(
+    reorderMode: Boolean,
+    onToggleReorder: () -> Unit,
+    onResetOrder: () -> Unit,
+) {
+    val c = ZoomTheme.colors
+    val shape = RoundedCornerShape(ZoomTheme.dimens.rCtl)
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(c.well)
+            .border(1.dp, c.sunkBd, shape)
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        BasicText(
+            "长按模块或快捷按钮可拖拽排序",
+            Modifier.weight(1f),
+            style = ZoomType.caption.copy(color = c.text2),
+        )
+        BasicText(
+            if (reorderMode) "完成排序" else "编辑排序",
+            Modifier.clickable(onClick = onToggleReorder),
+            style = ZoomType.caption.copy(color = c.ink, fontWeight = FontWeight.SemiBold),
+        )
+        BasicText("  |  ", style = ZoomType.caption.copy(color = c.text3))
+        BasicText(
+            "默认",
+            Modifier.clickable(onClick = onResetOrder),
+            style = ZoomType.caption.copy(color = c.text3),
         )
     }
 }
@@ -1053,129 +2240,25 @@ private fun AnimatedText(text: String, style: TextStyle, modifier: Modifier = Mo
     }
 }
 
-@Composable
-private fun StatusList(
-    v: VehicleSnapshot,
-    sentryBusy: Boolean,
-    onAll: () -> Unit,
-    onClimate: () -> Unit,
-    onEnergy: () -> Unit,
-    onGuard: () -> Unit,
-    onSentry: (Boolean) -> Unit,
-    onNav: () -> Unit,
-    onHealth: () -> Unit,
-) {
-    val c = ZoomTheme.colors
-    val cabin = parseC(v.vehicleTemperature)?.toInt()?.toString() ?: "—"
-    Column(Modifier.padding(top = 22.dp)) {
-        HomeRow(ZoomIcons.Grid, "控制", "车窗 · 遮阳帘 · 寻车 · 全部车控", onAll)
-        HomeRow(
-            ZoomIcons.Ac,
-            "空调",
-            if (v.airOn) "运行中 · 设定 ${v.airTempText.ifBlank { "—" }}°" else "车内 $cabin° · 已关闭",
-            onClimate,
-        )
-        HomeRow(ZoomIcons.Energy, "充电", "${v.socDsp}% · ${chargeNote(v)}", onEnergy)
-        val sentryOn = v.sentry == 1
-        HomeRow(
-            ZoomIcons.Shield,
-            "哨兵",
-            if (sentryOn) "守护中 · 灵敏度${listOf("低", "中", "高")[v.sentryLv.coerceIn(0, 2)]}" else "已关闭",
-            onGuard,
-            trailing = {
-                Box(Modifier.graphicsLayer { alpha = if (sentryBusy) 0.6f else 1f }) {
-                    ZoomSwitch(sentryOn) { onSentry(!sentryOn) }
-                }
-            },
-        )
-        HomeRow(
-            ZoomIcons.Pin,
-            "位置",
-            when {
-                v.address.isBlank() -> "暂无定位"
-                v.validGps == 1 -> v.address
-                else -> "${v.address} · 定位可能陈旧"
-            },
-            onNav,
-            trailing = { ZoomIcon(ZoomIcons.Nav, Modifier.size(18.dp), c.text3) },
-        )
-        val tyres = v.health.tyres
-        val meanKpa = tyres.map { it.kpa }.filter { it > 0 }.takeIf { it.isNotEmpty() }?.average()?.toInt()
-        HomeRow(
-            ZoomIcons.Heart,
-            "车况",
-            when {
-                !v.health.synced -> "下拉同步车况后显示"
-                !v.health.allClear -> v.health.summary
-                meanKpa != null -> "胎压 $meanKpa kPa · 无报警"
-                else -> "报警位 ${v.health.alarms.size} 项全部正常"
-            },
-            onHealth,
-            alert = v.health.synced && !v.health.allClear,
-        )
-    }
+internal fun odometerKm(raw: String): String? {
+    val km = raw.filter { it.isDigit() || it == '.' }.toDoubleOrNull() ?: return null
+    if (km <= 0.0) return null
+    return "%,d".format(Locale.ROOT, km.toLong())
 }
 
-@Composable
-private fun HomeRow(
-    icon: ImageVector,
-    title: String,
-    sub: String,
-    onClick: () -> Unit,
-    alert: Boolean = false,
-    trailing: (@Composable RowScope.() -> Unit)? = null,
-) {
-    val c = ZoomTheme.colors
-    val source = remember { MutableInteractionSource() }
-    val pressed by source.collectIsPressedAsState()
-    val bg by androidx.compose.animation.animateColorAsState(
-        if (pressed) c.well else c.well.copy(alpha = 0f),
-        tween(200),
-        label = "rowbg",
-    )
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .height(64.dp)
-            .layout { m, cons ->
-                // 按下的底色比文字宽出 6dp，文字仍与页面对齐。
-                val ext = 6.dp.roundToPx()
-                val p = m.measure(cons.copy(minWidth = cons.maxWidth + ext * 2, maxWidth = cons.maxWidth + ext * 2))
-                layout(cons.maxWidth, p.height) { p.place(-ext, 0) }
-            }
-            .clip(RoundedCornerShape(ZoomTheme.dimens.rCtl))
-            .background(bg)
-            .clickable(interactionSource = source, indication = null, onClick = onClick)
-            .padding(horizontal = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        ZoomIcon(icon, Modifier.size(24.dp), if (alert) c.alert else c.text2)
-        Spacer(Modifier.width(16.dp))
-        Column(Modifier.weight(1f)) {
-            BasicText(title, style = ZoomType.body.copy(color = c.text, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, lineHeight = 21.sp))
-            AnimatedText(
-                sub,
-                ZoomType.subhead.copy(color = if (alert) c.alert else c.text2),
-            )
-        }
-        Spacer(Modifier.width(10.dp))
-        if (trailing != null) trailing() else ZoomIcon(ZoomIcons.Chev, Modifier.size(18.dp), c.text3)
-    }
+private fun channelLabel(ble: BleLinkState): String = when (ble) {
+    BleLinkState.Connected -> "近车蓝牙"
+    BleLinkState.Nearby -> "已靠近"
+    else -> "云端控车"
 }
 
-@Composable
-private fun ConfirmSheet(title: String, sub: String, ok: String, onDismiss: () -> Unit, onOk: () -> Unit) {
-    val c = ZoomTheme.colors
-    ZoomBottomSheet(onDismiss = onDismiss) {
-        BasicText(title, style = ZoomType.title2.copy(color = c.text))
-        Spacer(Modifier.height(6.dp))
-        BasicText(sub, style = ZoomType.subhead.copy(color = c.text2))
-        Spacer(Modifier.height(22.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            ZoomButton("取消", onDismiss, Modifier.weight(1f), ZoomButtonStyle.Secondary)
-            ZoomButton(ok, onOk, Modifier.weight(1f))
-        }
-    }
+private fun chargeNote(v: VehicleSnapshot): String = when {
+    v.charging -> formatPower(v.chargePower)?.let { "充电中 · $it" } ?: "充电中"
+    v.gunConnected -> "已插枪 · 未开始充电"
+    !v.chargeTasksSynced -> "预约未同步"
+    v.chargeReserveOn -> "预约 ${v.chargeWindowText}"
+    v.chargeWindowText.isNotBlank() -> "未启用 · ${v.chargeWindowText}"
+    else -> "未预约充电"
 }
 
 private fun parseC(raw: String): Float? {

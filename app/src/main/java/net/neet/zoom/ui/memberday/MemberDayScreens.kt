@@ -39,6 +39,7 @@ import net.neet.zoom.core.designsystem.component.ZoomDialog
 import net.neet.zoom.core.designsystem.component.ZoomInput
 import net.neet.zoom.core.designsystem.component.ZoomNavBar
 import net.neet.zoom.core.designsystem.component.ZoomPill
+import net.neet.zoom.core.designsystem.component.zoomPanePadding
 import net.neet.zoom.core.designsystem.icon.ZoomIcons
 import net.neet.zoom.core.designsystem.theme.ZoomTheme
 import net.neet.zoom.core.designsystem.theme.ZoomType
@@ -55,7 +56,7 @@ fun MemberDayListScreen(
     val c = ZoomTheme.colors
     Column(Modifier.fillMaxSize()) {
         ZoomNavBar("会员日", onBack)
-        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp, 0.dp, 16.dp, 28.dp)) {
+        LazyColumn(Modifier.fillMaxSize(), contentPadding = zoomPanePadding(tabs = false)) {
             if (state.loading && state.items.isEmpty()) {
                 item {
                     BasicText("正在读取…", style = ZoomType.subhead.copy(color = c.text2))
@@ -172,7 +173,7 @@ fun MemberDayDetailScreen(
     }
     Column(Modifier.fillMaxSize()) {
         ZoomNavBar(state.item?.periodLabel?.ifBlank { "会员日" } ?: "会员日", onBack)
-        LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(16.dp, 0.dp, 16.dp, 20.dp)) {
+        LazyColumn(Modifier.weight(1f), contentPadding = zoomPanePadding(tabs = false)) {
             if (state.loading && state.item == null) {
                 item { BasicText("正在读取…", style = ZoomType.subhead.copy(color = c.text2)) }
             }

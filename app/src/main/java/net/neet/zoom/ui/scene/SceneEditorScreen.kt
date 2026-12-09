@@ -39,6 +39,7 @@ import net.neet.zoom.core.designsystem.component.ZoomListRow
 import net.neet.zoom.core.designsystem.component.ZoomNavBar
 import net.neet.zoom.core.designsystem.component.ZoomSection
 import net.neet.zoom.core.designsystem.component.zoomChip
+import net.neet.zoom.core.designsystem.component.zoomPanePadding
 import net.neet.zoom.core.designsystem.icon.ZoomIcons
 import net.neet.zoom.core.designsystem.theme.ZoomTheme
 import net.neet.zoom.core.designsystem.theme.ZoomType
@@ -84,7 +85,7 @@ fun SceneEditorScreen(
 
     Column(Modifier.fillMaxSize()) {
         ZoomNavBar(if (initial == null) "新建场景" else "编辑场景", onBack)
-        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp, 8.dp, 16.dp, 32.dp)) {
+        LazyColumn(Modifier.fillMaxSize(), contentPadding = zoomPanePadding(tabs = false)) {
             item {
                 ZoomCard {
                     ZoomInput(name, { name = it }, "场景名称", modifier = Modifier.fillMaxWidth())

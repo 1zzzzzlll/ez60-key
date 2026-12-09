@@ -15,19 +15,20 @@ import androidx.core.graphics.drawable.DrawableCompat
 import dagger.hilt.android.qualifiers.ApplicationContext
 import net.neet.zoom.MainActivity
 import net.neet.zoom.R
-import net.neet.zoom.core.designsystem.theme.paintTone
+import net.neet.zoom.core.designsystem.theme.zoomColors
 import net.neet.zoom.core.model.PaintId
+import net.neet.zoom.core.model.TechTheme
 import javax.inject.Inject
 import javax.inject.Singleton
 
-/** 长按桌面图标的菜单。只保留 4 条动态快捷方式，换漆时整表替换。 */
+/** 长按桌面图标的菜单。只保留 4 条动态快捷方式，换漆/换主题时整表替换。 */
 @Singleton
 class AppShortcuts @Inject constructor(
     @ApplicationContext private val context: Context,
 ) {
-    fun sync(paint: PaintId) {
+    fun sync(paint: PaintId, techTheme: TechTheme = TechTheme.Cyber, techIntensity: Int = 2) {
         val mgr = context.getSystemService(ShortcutManager::class.java) ?: return
-        val tone = paintTone(paint, dark = true)
+        val tone = zoomColors(dark = true, paint = paint, techTheme = techTheme, techIntensity = techIntensity)
         val fill = tone.live.toArgb()
         val onFill = tone.onLive.toArgb()
         val items = listOf(

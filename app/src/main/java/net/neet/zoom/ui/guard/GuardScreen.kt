@@ -22,6 +22,7 @@ import net.neet.zoom.core.designsystem.component.ZoomNavBar
 import net.neet.zoom.core.designsystem.component.ZoomSection
 import net.neet.zoom.core.designsystem.component.ZoomSegment
 import net.neet.zoom.core.designsystem.component.ZoomSwitch
+import net.neet.zoom.core.designsystem.component.zoomPanePadding
 import net.neet.zoom.core.designsystem.icon.ZoomIcons
 import net.neet.zoom.core.designsystem.theme.ZoomTheme
 import net.neet.zoom.core.designsystem.theme.ZoomType
@@ -40,7 +41,7 @@ fun GuardScreen(
     val c = ZoomTheme.colors
     Column(Modifier.fillMaxSize()) {
         ZoomNavBar("停车守卫", onBack)
-        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp, 0.dp, 16.dp, 28.dp)) {
+        LazyColumn(Modifier.fillMaxSize(), contentPadding = zoomPanePadding(tabs = false)) {
             item {
                 ZoomCard(padding = PaddingValues(12.dp)) {
                     BasicText(vehicle.address, style = ZoomType.body.copy(color = c.text, fontWeight = FontWeight.SemiBold))

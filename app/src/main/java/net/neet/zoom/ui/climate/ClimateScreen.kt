@@ -47,6 +47,7 @@ import net.neet.zoom.core.designsystem.component.ZoomSegment
 import net.neet.zoom.core.designsystem.component.ZoomSwitch
 import net.neet.zoom.core.designsystem.component.ZoomTile
 import net.neet.zoom.core.designsystem.component.ZoomTileRow
+import net.neet.zoom.core.designsystem.component.zoomPanePadding
 import net.neet.zoom.core.designsystem.icon.ZoomIcons
 import net.neet.zoom.core.designsystem.theme.ZoomTheme
 import net.neet.zoom.core.designsystem.theme.ZoomType
@@ -130,7 +131,7 @@ fun ClimateScreen(
         ZoomNavBar("空调", onBack) {
             ZoomPill("车内 ${vehicle.vehicleTemperature.ifBlank { "—" }}°")
         }
-        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp, 0.dp, 16.dp, 28.dp)) {
+        LazyColumn(Modifier.fillMaxSize(), contentPadding = zoomPanePadding(tabs = false)) {
             item {
                 ZoomCard {
                     TempControl(

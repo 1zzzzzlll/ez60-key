@@ -13,6 +13,7 @@ import net.neet.zoom.core.designsystem.component.ZoomListRow
 import net.neet.zoom.core.designsystem.component.ZoomNavBar
 import net.neet.zoom.core.designsystem.component.ZoomSection
 import net.neet.zoom.core.designsystem.component.ZoomSwitch
+import net.neet.zoom.core.designsystem.component.zoomPanePadding
 import net.neet.zoom.core.designsystem.theme.ZoomTheme
 import net.neet.zoom.core.designsystem.theme.ZoomType
 import net.neet.zoom.core.model.AlertItem
@@ -33,7 +34,7 @@ fun NotifyScreen(
     val c = ZoomTheme.colors
     Column(Modifier.fillMaxSize()) {
         ZoomNavBar("提醒", onBack)
-        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp)) {
+        LazyColumn(Modifier.fillMaxSize(), contentPadding = zoomPanePadding(tabs = false)) {
             item { ZoomSection("规则") }
             item {
                 ZoomCard(padding = PaddingValues(12.dp)) {

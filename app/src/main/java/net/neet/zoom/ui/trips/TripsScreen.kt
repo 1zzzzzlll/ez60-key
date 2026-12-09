@@ -22,6 +22,7 @@ import net.neet.zoom.core.designsystem.component.ZoomCard
 import net.neet.zoom.core.designsystem.component.ZoomIconButton
 import net.neet.zoom.core.designsystem.component.ZoomNavBar
 import net.neet.zoom.core.designsystem.component.ZoomSection
+import net.neet.zoom.core.designsystem.component.zoomPanePadding
 import net.neet.zoom.core.designsystem.icon.ZoomIcons
 import net.neet.zoom.core.designsystem.theme.ZoomTheme
 import net.neet.zoom.core.designsystem.theme.ZoomType
@@ -41,7 +42,7 @@ fun TripsScreen(
     val c = ZoomTheme.colors
     Column(Modifier.fillMaxSize()) {
         ZoomNavBar("行程记录", onBack)
-        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp, 8.dp, 16.dp, 32.dp)) {
+        LazyColumn(Modifier.fillMaxSize(), contentPadding = zoomPanePadding(tabs = false)) {
             if (trips.isEmpty()) {
                 item {
                     ZoomCard {
@@ -91,7 +92,7 @@ fun ReportScreen(
         ZoomNavBar("用车月报", onBack) {
             ZoomIconButton(ZoomIcons.Info, { how = true }, round = true)
         }
-        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp, 8.dp, 16.dp, 32.dp)) {
+        LazyColumn(Modifier.fillMaxSize(), contentPadding = zoomPanePadding(tabs = false)) {
             if (!noteSeen) {
                 item { ReportNote(onMore = { how = true }, onClose = onDismissNote) }
             }

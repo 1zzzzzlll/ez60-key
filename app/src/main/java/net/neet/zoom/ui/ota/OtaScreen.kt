@@ -26,6 +26,7 @@ import net.neet.zoom.core.designsystem.component.ZoomCard
 import net.neet.zoom.core.designsystem.component.ZoomNavBar
 import net.neet.zoom.core.designsystem.component.ZoomPill
 import net.neet.zoom.core.designsystem.component.ZoomSection
+import net.neet.zoom.core.designsystem.component.zoomPanePadding
 import net.neet.zoom.core.designsystem.theme.ZoomTheme
 import net.neet.zoom.core.designsystem.theme.ZoomType
 import net.neet.zoom.core.model.OtaInfo
@@ -44,7 +45,7 @@ fun OtaScreen(
     val c = ZoomTheme.colors
     Column(Modifier.fillMaxSize()) {
         ZoomNavBar("系统升级", onBack)
-        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp, 0.dp, 16.dp, 28.dp)) {
+        LazyColumn(Modifier.fillMaxSize(), contentPadding = zoomPanePadding(tabs = false)) {
             item {
                 ZoomCard {
                     Row(verticalAlignment = Alignment.CenterVertically) {

@@ -20,14 +20,14 @@ import net.neet.zoom.core.designsystem.theme.ZoomDimens
 import net.neet.zoom.core.designsystem.theme.ZoomTheme
 import net.neet.zoom.core.designsystem.theme.glassBrush
 
-/** 页面内边距：左右 20；底部给悬浮标签栏留出空间，再叠系统导航条。 */
+/** 页面内边距：左右 20；底部给悬浮标签栏或二级页安全导航条留出充足滚动空间。 */
 @Composable
 fun zoomPanePadding(tabs: Boolean = true): PaddingValues {
     val nav = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     return PaddingValues(
         start = ZoomTheme.dimens.pagePad,
         end = ZoomTheme.dimens.pagePad,
-        bottom = (if (tabs) 116.dp else 28.dp) + nav,
+        bottom = (if (tabs) 118.dp else 44.dp) + nav,
     )
 }
 

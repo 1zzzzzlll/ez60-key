@@ -348,10 +348,10 @@ private fun widgetButtonBroadcast(
     )
 }
 
-/** 颜色全从 [zoomColors] 取，和 App 内同一套令牌、同一个车漆算法。 */
+/** 颜色全从 [zoomColors] 取，和 App 内同一套主题、车漆算法。 */
 private class WidgetInk(context: Context, private val views: RemoteViews, appearance: Appearance) {
-    private val light = zoomColors(false, appearance.paint)
-    private val dark = zoomColors(true, appearance.paint)
+    private val light = zoomColors(false, appearance.paint, appearance.techTheme, appearance.techIntensity)
+    private val dark = zoomColors(true, appearance.paint, appearance.techTheme, appearance.techIntensity)
 
     /** 交给桌面按夜间模式挑。 */
     private val auto = appearance.themeMode == ThemeMode.System && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S

@@ -35,8 +35,11 @@ import net.neet.zoom.core.model.ChargePlan
 import net.neet.zoom.core.model.ConfirmLevel
 import net.neet.zoom.core.model.ControlCmd
 import net.neet.zoom.core.model.ControlRequest
+import net.neet.zoom.core.model.CornerStyle
 import net.neet.zoom.core.model.CustomScene
+import net.neet.zoom.core.model.HomeModule
 import net.neet.zoom.core.model.HudState
+import net.neet.zoom.core.model.LauncherIcon
 import net.neet.zoom.core.model.MemberDayWatch
 import net.neet.zoom.core.model.MemberVehicle
 import net.neet.zoom.core.model.PaintId
@@ -44,6 +47,7 @@ import net.neet.zoom.core.model.Scene
 import net.neet.zoom.core.model.SceneRun
 import net.neet.zoom.core.model.Session
 import net.neet.zoom.core.model.SignUiState
+import net.neet.zoom.core.model.TechTheme
 import net.neet.zoom.core.model.ThemeMode
 import net.neet.zoom.core.model.Trip
 import net.neet.zoom.core.model.VehicleSnapshot
@@ -111,7 +115,8 @@ data class AppUiState(
 
 sealed interface SheetContent {
     data object Health : SheetContent
-    data object Paint : SheetContent
+    data class Paint(val initialTab: Int = 0) : SheetContent
+    data object QuickEditor : SheetContent
 }
 
 @HiltViewModel
@@ -193,7 +198,7 @@ class AppViewModel @Inject constructor(
         viewModelScope.launch {
             appearanceStore.state.collectLatest { app ->
                 _state.update { it.copy(appearance = app) }
-                shortcuts.sync(app.paint)
+                shortcuts.sync(app.paint, app.techTheme, app.techIntensity)
             }
         }
         viewModelScope.launch {
@@ -458,8 +463,21 @@ class AppViewModel @Inject constructor(
     }
 
     fun setTheme(mode: ThemeMode) = appearanceStore.setTheme(mode)
+    fun setTechTheme(theme: TechTheme) = appearanceStore.setTechTheme(theme)
+    fun setTechIntensity(level: Int) = appearanceStore.setTechIntensity(level)
+    fun setUiScale(scale: Float) = appearanceStore.setUiScale(scale)
+    fun setFontScale(scale: Float) = appearanceStore.setFontScale(scale)
+    fun setIconScale(scale: Float) = appearanceStore.setIconScale(scale)
+    fun setCornerStyle(corner: CornerStyle) = appearanceStore.setCornerStyle(corner)
     fun setPaint(id: PaintId) = appearanceStore.setPaint(id)
+    fun setLauncherIcon(icon: LauncherIcon) = appearanceStore.setLauncherIcon(icon)
+    fun setHomeModules(modules: List<HomeModule>) = appearanceStore.setHomeModules(modules)
+    fun setQuickButtons(buttons: List<WidgetButton>) = appearanceStore.setQuickButtons(buttons)
     fun setWidgetButtons(buttons: List<WidgetButton>) = appearanceStore.setWidgetButtons(buttons)
+    fun resetAppearanceDefaults() {
+        appearanceStore.resetDefaults()
+        toast("已恢复默认外观与尺寸")
+    }
 
     fun logout() {
         stopDigitalKey()

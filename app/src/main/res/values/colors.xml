@@ -1,5 +1,5 @@
 <resources>
-    <color name="ic_launcher_bg">#07080A</color>
+    <color name="ic_launcher_bg">#07090D</color>
 
     <!-- 桌面小组件。深 / 浅两套写死，App 选了「跟随系统」时由 wg_* 跟着系统夜间模式走（见 values-night）。 -->
     <color name="wg_bg_dark">#F2141518</color>

@@ -55,6 +55,8 @@ import net.neet.zoom.core.designsystem.component.ZoomOverlayLayer
 import net.neet.zoom.core.designsystem.theme.ZoomEase
 import net.neet.zoom.core.designsystem.theme.ZoomTheme
 import net.neet.zoom.core.designsystem.theme.ZoomType
+import net.neet.zoom.ui.appearance.AppearanceConsoleSheet
+import net.neet.zoom.ui.appearance.QuickButtonsEditorSheet
 import net.neet.zoom.ui.climate.ClimateScreen
 import net.neet.zoom.ui.control.ControlAllScreen
 import net.neet.zoom.ui.energy.EnergyScreen
@@ -160,8 +162,7 @@ fun ZoomRoot(
     }
 
     ZoomTheme(
-        mode = app.appearance.themeMode,
-        paint = app.appearance.paint,
+        appearance = app.appearance,
         loginLock = route is Route.Login,
     ) {
         val overlays = remember { ZoomOverlayController() }
@@ -264,6 +265,7 @@ fun ZoomRoot(
                     onLogin = { loginVm.login { nav.loginDone(); appVm.toast("欢迎回来") } },
                     onTheme = appVm::setTheme,
                     onPaint = appVm::setPaint,
+                    onOpenAppearance = { appVm.openSheet(SheetContent.Paint(0)) },
                 )
                 is Route.Main -> Box(Modifier.fillMaxSize().statusBarsPadding()) {
                         when (r.tab) {
@@ -277,6 +279,8 @@ fun ZoomRoot(
                                 bleRke = app.bleRke,
                                 hud = app.hud,
                                 pinOpen = app.pinPending != null,
+                                appearance = app.appearance,
+                                hasAlerts = app.alerts.isNotEmpty(),
                                 onSentry = { on ->
                                     appVm.requestControl(
                                         ControlCmd.SetSentryMode,
@@ -290,13 +294,17 @@ fun ZoomRoot(
                                 onGuard = { nav.go(Route.Guard) },
                                 onHealth = { appVm.openSheet(SheetContent.Health) },
                                 onCmd = appVm::requestControl,
+                                onCmdArgs = appVm::requestControl,
                                 onLockToggle = appVm::toggleLock,
                                 onNav = {
                                     appVm.toast(
                                         MapNav.navigate(context, app.vehicle.lat, app.vehicle.lng, app.vehicle.address),
                                     )
                                 },
-                                onPaint = { appVm.openSheet(SheetContent.Paint) },
+                                onPaint = { appVm.openSheet(SheetContent.Paint(0)) },
+                                onReorderModules = appVm::setHomeModules,
+                                onReorderQuick = appVm::setQuickButtons,
+                                onEditQuick = { appVm.openSheet(SheetContent.QuickEditor) },
                                 refreshing = app.refreshing,
                                 onRefresh = appVm::refreshNow,
                             )
@@ -345,7 +353,7 @@ fun ZoomRoot(
                                     sign = app.sign.kind,
                                     memberDayLine = app.memberDay.line,
                                     points = app.points,
-                                    onPaint = { appVm.openSheet(SheetContent.Paint) },
+                                    onPaint = { appVm.openSheet(SheetContent.Paint(0)) },
                                     onHealth = { appVm.openSheet(SheetContent.Health) },
                                     onManuals = {
                                         manualVm.openDrivingGuide(
@@ -394,6 +402,10 @@ fun ZoomRoot(
                             SettingsScreen(
                                 mode = app.appearance.themeMode,
                                 paint = app.appearance.paint,
+                                techTheme = app.appearance.techTheme,
+                                cornerStyle = app.appearance.cornerStyle,
+                                iconScale = app.appearance.iconScale,
+                                launcherIcon = app.appearance.launcherIcon,
                                 session = app.session,
                                 carNickname = app.carNickname,
                                 vehicles = app.vehicles,
@@ -406,6 +418,8 @@ fun ZoomRoot(
                                 onBack = nav::back,
                                 onTheme = appVm::setTheme,
                                 onPaint = appVm::setPaint,
+                                onLauncher = appVm::setLauncherIcon,
+                                onOpenConsole = { appVm.openSheet(SheetContent.Paint(0)) },
                                 onCarNickname = appVm::setCarNickname,
                                 onLoadVehicles = appVm::loadVehicles,
                                 onSwitchVehicle = appVm::switchVehicle,
@@ -518,14 +532,36 @@ fun ZoomRoot(
             HudHost(app.hud, aboveTabs = mainTab != null, modifier = Modifier.align(Alignment.BottomCenter))
             ToastHost(app.toasts)
             app.sheet?.let { sheet ->
-                ZoomSheet(
-                    content = sheet,
-                    vehicle = app.vehicle,
-                    paint = app.appearance.paint,
-                    onDismiss = appVm::closeSheet,
-                    // 选完就收起来：换车漆是一次性动作，留在原地还得再点一次关闭。
-                    onPaint = { appVm.setPaint(it); appVm.closeSheet() },
-                )
+                when (sheet) {
+                    is SheetContent.Paint -> AppearanceConsoleSheet(
+                        appearance = app.appearance,
+                        initialTab = sheet.initialTab,
+                        onTheme = appVm::setTheme,
+                        onTechTheme = appVm::setTechTheme,
+                        onTechIntensity = appVm::setTechIntensity,
+                        onUiScale = appVm::setUiScale,
+                        onFontScale = appVm::setFontScale,
+                        onIconScale = appVm::setIconScale,
+                        onCorner = appVm::setCornerStyle,
+                        onPaint = appVm::setPaint,
+                        onLauncher = appVm::setLauncherIcon,
+                        onReset = appVm::resetAppearanceDefaults,
+                        onDismiss = appVm::closeSheet,
+                    )
+                    SheetContent.QuickEditor -> QuickButtonsEditorSheet(
+                        buttons = app.appearance.quickButtons,
+                        features = app.features,
+                        onSave = appVm::setQuickButtons,
+                        onDismiss = appVm::closeSheet,
+                    )
+                    SheetContent.Health -> ZoomSheet(
+                        content = sheet,
+                        vehicle = app.vehicle,
+                        paint = app.appearance.paint,
+                        onDismiss = appVm::closeSheet,
+                        onPaint = { appVm.setPaint(it); appVm.closeSheet() },
+                    )
+                }
             }
             app.pinPending?.let {
                 PinPad(

@@ -4,11 +4,17 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -44,6 +50,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
@@ -52,6 +59,7 @@ import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
@@ -105,6 +113,7 @@ fun LoginScreen(
     onLogin: () -> Unit,
     onTheme: (ThemeMode) -> Unit,
     onPaint: (PaintId) -> Unit,
+    onOpenAppearance: (() -> Unit)? = null,
 ) {
     var play by remember { mutableIntStateOf(0) }
     var themeOpen by remember { mutableStateOf(false) }
@@ -130,7 +139,9 @@ fun LoginScreen(
                     exit = fadeOut(tween(160)) + shrinkVertically(tween(260, easing = ZoomEase)),
                 ) {
                     LoginHeader(
-                        onLogo = { themeOpen = true },
+                        onLogo = {
+                            if (onOpenAppearance != null) onOpenAppearance() else themeOpen = true
+                        },
                         modifier = Modifier.onSizeChanged { headerH = with(density) { it.height.toDp() } },
                     )
                 }
@@ -140,6 +151,7 @@ fun LoginScreen(
                         .fillMaxWidth(),
                     contentAlignment = Alignment.Center,
                 ) {
+                    LoginHudBackdrop()
                     WingScene(play, Modifier.zoomPress(onTap = { play++ }))
                 }
                 LoginForm(
@@ -187,9 +199,59 @@ private fun LoginHeader(onLogo: () -> Unit, modifier: Modifier = Modifier) {
         )
         Spacer(Modifier.height(10.dp))
         BasicText(
+            "EZ-60 CONNECTED DIGITAL COCKPIT",
+            style = ZoomType.caption.copy(color = c.ink, letterSpacing = 1.4.sp, fontWeight = FontWeight.SemiBold),
+        )
+        Spacer(Modifier.height(4.dp))
+        BasicText(
             "Soul of motion.",
             style = ZoomType.subhead.copy(color = c.text2, letterSpacing = 0.6.sp),
         )
+    }
+}
+
+@Composable
+private fun LoginHudBackdrop() {
+    val c = ZoomTheme.colors
+    val radar = rememberInfiniteTransition(label = "login-radar")
+    val r1 by radar.animateFloat(
+        initialValue = 0.25f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(3400, easing = LinearEasing), RepeatMode.Restart),
+        label = "r1",
+    )
+    val r2 by radar.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(3400, easing = LinearEasing), RepeatMode.Restart),
+        label = "r2",
+    )
+    Canvas(Modifier.fillMaxSize()) {
+        val center = Offset(size.width / 2f, size.height / 2f)
+        val maxR = size.minDimension * 0.46f
+        val pad = 16.dp.toPx()
+        val cornerLen = 14.dp.toPx()
+        val bClr = c.accentRim.copy(alpha = 0.55f)
+        val sw = 1.2.dp.toPx()
+        // 四角轻量 HUD 线框标尺
+        drawLine(bClr, Offset(pad, pad), Offset(pad + cornerLen, pad), sw)
+        drawLine(bClr, Offset(pad, pad), Offset(pad, pad + cornerLen), sw)
+        drawLine(bClr, Offset(size.width - pad, pad), Offset(size.width - pad - cornerLen, pad), sw)
+        drawLine(bClr, Offset(size.width - pad, pad), Offset(size.width - pad, pad + cornerLen), sw)
+        drawLine(bClr, Offset(pad, size.height - pad), Offset(pad + cornerLen, size.height - pad), sw)
+        drawLine(bClr, Offset(pad, size.height - pad), Offset(pad, size.height - pad - cornerLen), sw)
+        drawLine(bClr, Offset(size.width - pad, size.height - pad), Offset(size.width - pad - cornerLen, size.height - pad), sw)
+        drawLine(bClr, Offset(size.width - pad, size.height - pad), Offset(size.width - pad, size.height - pad - cornerLen), sw)
+
+        // 双波段细微 HUD 雷达扩散环
+        listOf(r1, (r2 + 0.5f) % 1f).forEach { t ->
+            drawCircle(
+                color = c.live.copy(alpha = (1f - t) * 0.26f),
+                radius = maxR * (0.38f + 0.62f * t),
+                center = center,
+                style = Stroke(1.dp.toPx()),
+            )
+        }
     }
 }
 

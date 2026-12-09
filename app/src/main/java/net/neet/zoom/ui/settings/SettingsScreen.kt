@@ -2,7 +2,9 @@ package net.neet.zoom.ui.settings
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -11,8 +13,10 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
@@ -23,6 +27,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import net.neet.zoom.core.blekey.BleLinkState
@@ -39,20 +44,30 @@ import net.neet.zoom.core.designsystem.component.ZoomPill
 import net.neet.zoom.core.designsystem.component.ZoomSection
 import net.neet.zoom.core.designsystem.component.ZoomSegment
 import net.neet.zoom.core.designsystem.component.zoomClickable
+import net.neet.zoom.core.designsystem.component.zoomPanePadding
 import net.neet.zoom.core.designsystem.icon.ZoomIcons
 import net.neet.zoom.core.designsystem.theme.ZoomDimens
 import net.neet.zoom.core.designsystem.theme.ZoomTheme
 import net.neet.zoom.core.designsystem.theme.ZoomType
+import net.neet.zoom.core.model.CornerStyle
+import net.neet.zoom.core.model.LauncherIcon
 import net.neet.zoom.core.model.MemberVehicle
 import net.neet.zoom.core.model.PaintId
 import net.neet.zoom.core.model.Session
+import net.neet.zoom.core.model.TechTheme
 import net.neet.zoom.core.model.ThemeMode
+import net.neet.zoom.ui.appearance.LauncherIconPreviewBadge
 import net.neet.zoom.ui.paint.PaintGrid
+import kotlin.math.roundToInt
 
 @Composable
 fun SettingsScreen(
     mode: ThemeMode,
     paint: PaintId,
+    techTheme: TechTheme = TechTheme.Cyber,
+    cornerStyle: CornerStyle = CornerStyle.Tech,
+    iconScale: Float = 1.15f,
+    launcherIcon: LauncherIcon = LauncherIcon.Cyan,
     session: Session? = null,
     carNickname: String = "",
     vehicles: List<MemberVehicle> = emptyList(),
@@ -65,6 +80,8 @@ fun SettingsScreen(
     onBack: () -> Unit,
     onTheme: (ThemeMode) -> Unit,
     onPaint: (PaintId) -> Unit,
+    onLauncher: (LauncherIcon) -> Unit = {},
+    onOpenConsole: () -> Unit = {},
     onCarNickname: (String) -> Unit = {},
     onLoadVehicles: (force: Boolean) -> Unit = {},
     onSwitchVehicle: (MemberVehicle, () -> Unit) -> Unit = { _, _ -> },
@@ -92,12 +109,33 @@ fun SettingsScreen(
     }
     Column(Modifier.fillMaxSize()) {
         ZoomNavBar("设置", onBack)
-        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp, 0.dp, 16.dp, 28.dp)) {
+        LazyColumn(Modifier.fillMaxSize(), contentPadding = zoomPanePadding(tabs = false)) {
             item { ZoomSection("外观") }
             item {
                 ZoomCard {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            BasicText("主题与尺寸控制台", style = ZoomType.body.copy(color = c.text, fontWeight = FontWeight.SemiBold))
+                            Spacer(Modifier.height(2.dp))
+                            BasicText(
+                                "${techTheme.label} · ${cornerStyle.label} · 图标 ${(iconScale * 100f).roundToInt()}%",
+                                style = ZoomType.caption.copy(color = c.text2),
+                            )
+                        }
+                        Box(
+                            Modifier
+                                .clip(CircleShape)
+                                .background(c.accentSoft)
+                                .border(1.dp, c.accentRim, CircleShape)
+                                .clickable(onClick = onOpenConsole)
+                                .padding(horizontal = 10.dp, vertical = 5.dp),
+                        ) {
+                            BasicText("自定义 ›", style = ZoomType.caption.copy(color = c.ink, fontWeight = FontWeight.SemiBold))
+                        }
+                    }
+                    Spacer(Modifier.height(14.dp))
                     BasicText("明暗模式", style = ZoomType.body.copy(color = c.text, fontWeight = FontWeight.SemiBold))
-                    Spacer(Modifier.height(11.dp))
+                    Spacer(Modifier.height(10.dp))
                     ZoomSegment(
                         listOf("浅色", "深色", "跟随系统"),
                         when (mode) {
@@ -107,6 +145,37 @@ fun SettingsScreen(
                         },
                     ) {
                         onTheme(listOf(ThemeMode.Light, ThemeMode.Dark, ThemeMode.System)[it])
+                    }
+                    Spacer(Modifier.height(16.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        BasicText("桌面图标（光刃 Z）", Modifier.weight(1f), style = ZoomType.body.copy(color = c.text, fontWeight = FontWeight.SemiBold))
+                        BasicText(launcherIcon.label, style = ZoomType.caption.copy(color = c.ink))
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        LauncherIcon.entries.forEach { li ->
+                            val active = launcherIcon == li
+                            Column(
+                                Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(if (active) c.accentSoft else c.well)
+                                    .border(1.dp, if (active) c.accentRim else c.line, RoundedCornerShape(12.dp))
+                                    .clickable { onLauncher(li) }
+                                    .padding(vertical = 8.dp, horizontal = 4.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                            ) {
+                                LauncherIconPreviewBadge(li, Modifier.size(38.dp).shadow(3.dp, RoundedCornerShape(24)))
+                                Spacer(Modifier.height(4.dp))
+                                BasicText(
+                                    li.label.take(2),
+                                    style = ZoomType.caption.copy(
+                                        color = if (active) c.ink else c.text2,
+                                        fontWeight = FontWeight.Medium,
+                                    ),
+                                )
+                            }
+                        }
                     }
                     Spacer(Modifier.height(16.dp))
                     Row {

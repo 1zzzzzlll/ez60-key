@@ -120,6 +120,8 @@ fun ZoomBottomSheet(
     modifier: Modifier = Modifier,
     /** 抽屉最多占屏幕多少高度，超过就滚。 */
     maxHeightFraction: Float = 0.9f,
+    /** 轻蒙层模式：用于外观与尺寸控制台，方便同时看上方实车变化。 */
+    lightScrim: Boolean = false,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val c = ZoomTheme.colors
@@ -149,7 +151,14 @@ fun ZoomBottomSheet(
             Modifier
                 .fillMaxSize()
                 .graphicsLayer { alpha = reveal.value }
-                .background(if (c.isDark) Color(0xB3040507) else Color(0x66000000))
+                .background(
+                    when {
+                        lightScrim && c.isDark -> Color(0x66040507)
+                        lightScrim -> Color(0x40000000)
+                        c.isDark -> Color(0xB3040507)
+                        else -> Color(0x66000000)
+                    },
+                )
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
@@ -158,7 +167,7 @@ fun ZoomBottomSheet(
             contentAlignment = Alignment.BottomCenter,
         ) {
             val cap = maxHeight * maxHeightFraction
-            val shape = RoundedCornerShape(ZoomTheme.dimens.rXl, ZoomTheme.dimens.rXl, 0.dp, 0.dp)
+            val shape = RoundedCornerShape(28.dp, 28.dp, 0.dp, 0.dp)
             Column(
                 modifier
                     .fillMaxWidth()
@@ -166,7 +175,7 @@ fun ZoomBottomSheet(
                     .graphicsLayer { translationY = (1f - reveal.value) * slidePx }
                     .clip(shape)
                     .background(c.cardSolid)
-                    .border(1.dp, c.cardBd, shape)
+                    .border(1.dp, if (c.isDark) c.accentRim.copy(alpha = 0.4f) else c.cardBd, shape)
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
@@ -176,14 +185,14 @@ fun ZoomBottomSheet(
                     Modifier
                         .align(Alignment.CenterHorizontally)
                         .padding(top = 10.dp, bottom = 2.dp)
-                        .size(36.dp, 5.dp)
+                        .size(40.dp, 4.dp)
                         .clip(CircleShape)
-                        .background(c.text3),
+                        .background(c.text3.copy(alpha = 0.55f)),
                 )
                 Column(
                     Modifier
                         .verticalScroll(rememberScrollState())
-                        .padding(20.dp, 14.dp, 20.dp, bottomPad),
+                        .padding(18.dp, 12.dp, 18.dp, bottomPad),
                     content = content,
                 )
             }
@@ -361,11 +370,16 @@ fun ZoomIcon(
     icon: ImageVector,
     modifier: Modifier = Modifier,
     tint: Color = ZoomTheme.colors.text,
+    scaleWithUser: Boolean = true,
 ) {
+    val iconScale = if (scaleWithUser) ZoomTheme.dimens.iconScale.coerceIn(0.85f, 1.35f) else 1f
     Image(
         painter = rememberVectorPainter(icon),
         contentDescription = null,
-        modifier = modifier,
+        modifier = modifier.graphicsLayer {
+            scaleX = iconScale
+            scaleY = iconScale
+        },
         colorFilter = ColorFilter.tint(tint),
     )
 }

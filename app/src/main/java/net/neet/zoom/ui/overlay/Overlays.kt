@@ -46,12 +46,15 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import net.neet.zoom.core.designsystem.component.ZoomBottomSheet
 import net.neet.zoom.core.designsystem.component.ZoomButton
 import net.neet.zoom.core.designsystem.component.ZoomButtonStyle
@@ -296,91 +299,191 @@ fun ZoomSheet(
 ) {
     val c = ZoomTheme.colors
     ZoomBottomSheet(onDismiss = onDismiss) {
-            when (content) {
-                SheetContent.Health -> HealthSheet(vehicle.health)
-                SheetContent.Paint -> {
-                    BasicText("车漆主题", style = ZoomType.headline.copy(color = c.text))
-                    Spacer(Modifier.height(4.dp))
-                    BasicText(net.neet.zoom.ui.paint.paintThemeNote(paint), style = ZoomType.subhead.copy(color = c.text2))
-                    Spacer(Modifier.height(16.dp))
-                    PaintGrid(paint, onPaint)
-                }
+        when (content) {
+            SheetContent.Health -> HealthSheet(vehicle.health)
+            is SheetContent.Paint -> {
+                BasicText("车漆主题", style = ZoomType.headline.copy(color = c.text))
+                Spacer(Modifier.height(4.dp))
+                BasicText(net.neet.zoom.ui.paint.paintThemeNote(paint), style = ZoomType.subhead.copy(color = c.text2))
+                Spacer(Modifier.height(16.dp))
+                PaintGrid(paint, onPaint)
             }
+            SheetContent.QuickEditor -> Unit
+        }
     }
 }
 
 @Composable
 private fun HealthSheet(h: VehicleHealth) {
     val c = ZoomTheme.colors
-    BasicText("车辆健康", style = ZoomType.headline.copy(color = c.text))
+    val d = ZoomTheme.dimens
+    val scanLoop = rememberInfiniteTransition(label = "diag-scan")
+    val scanPos by scanLoop.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(2200, easing = LinearEasing), RepeatMode.Reverse),
+        label = "scan",
+    )
+
+    BasicText(
+        "VEHICLE DIAGNOSTICS · REALTIME",
+        style = ZoomType.caption.num().copy(color = c.ink, fontSize = 10.sp, fontWeight = FontWeight.SemiBold),
+    )
+    Spacer(Modifier.height(2.dp))
+    BasicText("车辆健康", style = ZoomType.title2.copy(color = c.text, fontWeight = FontWeight.Bold))
     if (!h.synced) {
-        Spacer(Modifier.height(4.dp))
+        Spacer(Modifier.height(6.dp))
         BasicText("下拉同步车况后显示", style = ZoomType.subhead.copy(color = c.text2))
         return
     }
 
-    Spacer(Modifier.height(14.dp))
-    BasicText(
-        h.summary,
-        style = ZoomType.title2.copy(
-            color = if (h.allClear) c.text else c.alert,
-        ),
-    )
-    Spacer(Modifier.height(2.dp))
-    BasicText("综合报警等级 ${h.alarmLevelText}", style = ZoomType.subhead.copy(color = c.text3))
+    Spacer(Modifier.height(12.dp))
+    val statusColor = if (h.allClear) c.positive else c.alert
+    val cardShape = RoundedCornerShape(d.rCard)
+
+    // HUD 状态总览雷达卡
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(cardShape)
+            .background(statusColor.copy(alpha = if (c.isDark) 0.11f else 0.08f))
+            .border(1.dp, statusColor.copy(alpha = 0.36f), cardShape)
+            .padding(14.dp),
+    ) {
+        // 顶部激光扫描进度条
+        Canvas(Modifier.fillMaxWidth().height(3.dp)) {
+            drawLine(statusColor.copy(alpha = 0.18f), Offset(0f, size.height / 2f), Offset(size.width, size.height / 2f), 2.dp.toPx(), StrokeCap.Round)
+            val beamW = size.width * 0.34f
+            val bx = (size.width - beamW) * scanPos
+            drawLine(
+                Brush.horizontalGradient(
+                    listOf(Color.Transparent, statusColor, Color.White, statusColor, Color.Transparent),
+                    startX = bx,
+                    endX = bx + beamW,
+                ),
+                Offset(bx, size.height / 2f),
+                Offset(bx + beamW, size.height / 2f),
+                2.4.dp.toPx(),
+                StrokeCap.Round,
+            )
+        }
+        Spacer(Modifier.height(12.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
+                Canvas(Modifier.fillMaxSize()) {
+                    drawArc(statusColor.copy(alpha = 0.22f), 0f, 360f, false, style = Stroke(3.5.dp.toPx()))
+                    drawArc(statusColor, -90f, if (h.allClear) 360f else 245f, false, style = Stroke(3.5.dp.toPx(), cap = StrokeCap.Round))
+                }
+                BasicText(
+                    if (h.allClear) "100" else "!",
+                    style = ZoomType.subhead.num().copy(color = statusColor, fontWeight = FontWeight.Bold),
+                )
+            }
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                BasicText(h.summary, style = ZoomType.title2.copy(color = if (h.allClear) c.text else c.alert))
+                Spacer(Modifier.height(2.dp))
+                BasicText("综合报警等级 ${h.alarmLevelText}", style = ZoomType.caption.copy(color = c.text2))
+            }
+        }
+    }
 
     val bad = h.abnormalAlarms
     HealthGroup(if (bad.isEmpty()) "报警位 · ${h.alarms.size} 项全部正常" else "报警位") {
-        bad.forEach { HealthRow(it.label, it.text, alert = true) }
+        if (bad.isEmpty()) {
+            HealthCard { HealthRow("国标报警检测", "全部正常") }
+        } else {
+            HealthCard {
+                bad.forEachIndexed { idx, it ->
+                    HealthRow(it.label, it.text, alert = true, divider = idx > 0)
+                }
+            }
+        }
     }
 
     if (h.faults.isNotEmpty()) {
         HealthGroup("故障码") {
-            h.faults.forEach { f ->
-                HealthRow(f.label, f.text, alert = f.abnormal)
-                if (f.codes.isNotBlank()) {
-                    BasicText(f.codes, style = ZoomType.caption.copy(color = c.alert))
+            HealthCard {
+                h.faults.forEachIndexed { idx, f ->
+                    HealthRow(f.label, f.text, alert = f.abnormal, divider = idx > 0)
+                    if (f.codes.isNotBlank()) {
+                        BasicText(f.codes, style = ZoomType.caption.copy(color = c.alert))
+                    }
                 }
             }
         }
     }
 
     if (h.tyres.isNotEmpty()) {
-        HealthGroup("胎压") {
-            h.tyres.forEach { t -> HealthRow(t.label, t.text, alert = t.warning) }
+        HealthGroup("胎压监测") {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                h.tyres.chunked(2).forEach { pair ->
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        pair.forEach { t ->
+                            val tClr = if (t.warning) c.alert else c.text
+                            val tShape = RoundedCornerShape(d.rCtl)
+                            Column(
+                                Modifier
+                                    .weight(1f)
+                                    .clip(tShape)
+                                    .background(if (t.warning) c.alert.copy(alpha = 0.12f) else c.well)
+                                    .border(1.dp, if (t.warning) c.alert.copy(alpha = 0.4f) else c.line, tShape)
+                                    .padding(11.dp),
+                            ) {
+                                BasicText(t.label, style = ZoomType.caption.copy(color = c.text2))
+                                Spacer(Modifier.height(3.dp))
+                                BasicText(
+                                    t.text,
+                                    style = ZoomType.body.num().copy(color = tClr, fontWeight = FontWeight.SemiBold),
+                                )
+                            }
+                        }
+                        if (pair.size < 2) Spacer(Modifier.weight(1f))
+                    }
+                }
+            }
         }
     }
 
     h.pack?.let { p ->
         HealthGroup("动力电池组") {
-            if (p.cellSpreadMv >= 0) {
-                HealthRow("单体压差", "${p.cellSpreadMv} mV")
-                HealthRow("单体电压", "${p.cellMinVolt} ~ ${p.cellMaxVolt} V")
+            HealthCard {
+                var rowIdx = 0
+                if (p.cellSpreadMv >= 0) {
+                    HealthRow("单体压差", "${p.cellSpreadMv} mV", divider = rowIdx++ > 0)
+                    HealthRow("单体电压", "${p.cellMinVolt} ~ ${p.cellMaxVolt} V", divider = rowIdx++ > 0)
+                }
+                if (p.tempSpread >= 0) {
+                    HealthRow("电芯温度", "${p.tempMin} ~ ${p.tempMax} ℃（差 ${p.tempSpread}℃）", divider = rowIdx++ > 0)
+                }
+                if (p.insulationKohm > 0) HealthRow("绝缘电阻", "${p.insulationKohm} kΩ", divider = rowIdx++ > 0)
+                if (p.totalVolt > 0.0) HealthRow("总电压", "${p.totalVolt} V", divider = rowIdx++ > 0)
+                HealthRow("总电流", "${p.totalCurrent} A", divider = rowIdx++ > 0)
+                if (p.auxVolt > 0.0) HealthRow("低压蓄电池", "${p.auxVolt} V", divider = rowIdx > 0)
             }
-            if (p.tempSpread >= 0) {
-                HealthRow("电芯温度", "${p.tempMin} ~ ${p.tempMax} ℃（差 ${p.tempSpread}℃）")
-            }
-            if (p.insulationKohm > 0) HealthRow("绝缘电阻", "${p.insulationKohm} kΩ")
-            if (p.totalVolt > 0.0) HealthRow("总电压", "${p.totalVolt} V")
-            HealthRow("总电流", "${p.totalCurrent} A")
-            if (p.auxVolt > 0.0) HealthRow("低压蓄电池", "${p.auxVolt} V")
         }
     }
 
     h.engine?.let { e ->
         HealthGroup("增程器") {
-            HealthRow("运行状态", if (e.running) "运行中" else "已停机")
-            if (e.rpm > 0) HealthRow("转速", "${e.rpm} rpm")
-            if (e.runMileageKm > 0) HealthRow("累计运行里程", "${e.runMileageKm} km")
-            e.waterTempC?.let { HealthRow("冷却液水温", "${formatCompact(it)} ℃") }
-            if (e.fuelPer100Km > 0.0) HealthRow("综合油耗", "${formatCompact(e.fuelPer100Km)} L/100km")
+            HealthCard {
+                var rowIdx = 0
+                HealthRow("运行状态", if (e.running) "运行中" else "已停机", divider = rowIdx++ > 0)
+                if (e.rpm > 0) HealthRow("转速", "${e.rpm} rpm", divider = rowIdx++ > 0)
+                if (e.runMileageKm > 0) HealthRow("累计运行里程", "${e.runMileageKm} km", divider = rowIdx++ > 0)
+                e.waterTempC?.let { HealthRow("冷却液水温", "${formatCompact(it)} ℃", divider = rowIdx++ > 0) }
+                if (e.fuelPer100Km > 0.0) HealthRow("综合油耗", "${formatCompact(e.fuelPer100Km)} L/100km", divider = rowIdx > 0)
+            }
         }
     }
 
     if (h.maintainKm > 0 || h.maintainDays > 0) {
         HealthGroup("保养") {
-            if (h.maintainKm > 0) HealthRow("剩余里程", "${h.maintainKm} km")
-            if (h.maintainDays > 0) HealthRow("剩余天数", "${h.maintainDays} 天")
+            HealthCard {
+                var rowIdx = 0
+                if (h.maintainKm > 0) HealthRow("剩余里程", "${h.maintainKm} km", divider = rowIdx++ > 0)
+                if (h.maintainDays > 0) HealthRow("剩余天数", "${h.maintainDays} 天", divider = rowIdx > 0)
+            }
         }
     }
 }
@@ -388,19 +491,39 @@ private fun HealthSheet(h: VehicleHealth) {
 @Composable
 private fun HealthGroup(title: String, body: @Composable () -> Unit) {
     val c = ZoomTheme.colors
-    Spacer(Modifier.height(18.dp))
-    BasicText(title, style = ZoomType.subhead.copy(color = c.text3, fontWeight = FontWeight.SemiBold))
+    Spacer(Modifier.height(16.dp))
+    BasicText(title, style = ZoomType.subhead.copy(color = c.text2, fontWeight = FontWeight.SemiBold))
+    Spacer(Modifier.height(6.dp))
     body()
 }
 
 @Composable
-private fun HealthRow(label: String, value: String, alert: Boolean = false) {
+private fun HealthCard(content: @Composable () -> Unit) {
     val c = ZoomTheme.colors
+    val shape = RoundedCornerShape(ZoomTheme.dimens.rCard)
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(c.well)
+            .border(1.dp, c.line, shape)
+            .padding(horizontal = 14.dp, vertical = 4.dp),
+    ) {
+        content()
+    }
+}
+
+@Composable
+private fun HealthRow(label: String, value: String, alert: Boolean = false, divider: Boolean = false) {
+    val c = ZoomTheme.colors
+    if (divider) {
+        Box(Modifier.fillMaxWidth().height(1.dp).background(c.line))
+    }
     Row(Modifier.fillMaxWidth().padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-        BasicText(label, Modifier.weight(1f), style = ZoomType.body.copy(color = c.text))
+        BasicText(label, Modifier.weight(1f), style = ZoomType.subhead.copy(color = c.text))
         BasicText(
             value,
-            style = ZoomType.subhead.copy(
+            style = ZoomType.subhead.num().copy(
                 color = if (alert) c.alert else c.text2,
                 fontWeight = FontWeight.SemiBold,
             ),
