@@ -258,10 +258,11 @@ fun HomeScreen(
     var flashToken by remember { mutableIntStateOf(0) }
     val hudNow by rememberUpdatedState(hud)
 
-    LaunchedEffect(pending, hud.running, pinOpen) {
+    LaunchedEffect(pending, hud.running, hud.queued, pinOpen) {
         val p = pending ?: return@LaunchedEffect
         when {
-            hud.running -> sawRun = true
+            // 排在别的指令后面也算没跑完：乐观预览要留到它真正执行完
+            hud.running || hud.queued.any { it.cmd == p.second.cmd } -> sawRun = true
             sawRun -> {
                 sawRun = false
                 if (hudNow.done && !hudNow.failed) {

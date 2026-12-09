@@ -70,6 +70,7 @@ import net.neet.zoom.core.model.HudState
 import net.neet.zoom.core.model.PaintId
 import net.neet.zoom.core.model.VehicleHealth
 import net.neet.zoom.core.model.VehicleSnapshot
+import net.neet.zoom.core.model.queuedLabel
 import net.neet.zoom.ui.SheetContent
 import net.neet.zoom.ui.ToastItem
 import net.neet.zoom.ui.ToastKind
@@ -127,6 +128,8 @@ fun HudHost(hud: HudState, aboveTabs: Boolean, modifier: Modifier = Modifier) {
                     when {
                         hud.failed -> ZoomIcon(ZoomIcons.Close, Modifier.size(18.dp), c.onAlert)
                         hud.done -> ZoomIcon(ZoomIcons.Check, Modifier.size(18.dp), c.onPositive)
+                        // 在等前一条：没有进度可转，换成一座钟
+                        hud.waiting -> ZoomIcon(ZoomIcons.Clock, Modifier.size(18.dp), fg)
                         else -> Canvas(
                             Modifier
                                 .size(18.dp)
@@ -149,7 +152,7 @@ fun HudHost(hud: HudState, aboveTabs: Boolean, modifier: Modifier = Modifier) {
                         BasicText(hud.subtitle, style = ZoomType.subhead.copy(color = fg2))
                     }
                 }
-                if (hud.running) {
+                if (hud.running && !hud.waiting) {
                     BasicText(
                         "${hud.stage.ordinal + 1}/${HudStage.entries.size}",
                         Modifier.align(Alignment.Top).padding(top = 3.dp),
@@ -157,26 +160,40 @@ fun HudHost(hud: HudState, aboveTabs: Boolean, modifier: Modifier = Modifier) {
                     )
                 }
             }
-            val idx = hud.stage.ordinal
-            Row(
-                Modifier.padding(start = 46.dp, top = 12.dp),
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                repeat(HudStage.entries.size) { i ->
-                    val color = when {
-                        hud.done -> c.positive
-                        i < idx -> fg
-                        i == idx && hud.failed -> c.alert
-                        i == idx -> fg.copy(alpha = 0.5f * pulse)
-                        else -> fg.copy(alpha = 0.14f)
+            if (!hud.waiting) {
+                val idx = hud.stage.ordinal
+                Row(
+                    Modifier.padding(start = 46.dp, top = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    repeat(HudStage.entries.size) { i ->
+                        val color = when {
+                            hud.done -> c.positive
+                            i < idx -> fg
+                            i == idx && hud.failed -> c.alert
+                            i == idx -> fg.copy(alpha = 0.5f * pulse)
+                            else -> fg.copy(alpha = 0.14f)
+                        }
+                        Box(
+                            Modifier
+                                .weight(1f)
+                                .height(3.dp)
+                                .clip(CircleShape)
+                                .background(color),
+                        )
                     }
-                    Box(
-                        Modifier
-                            .weight(1f)
-                            .height(3.dp)
-                            .clip(CircleShape)
-                            .background(color),
-                    )
+                }
+            }
+            // 排在后面的那几条跟在下面：点了没动静多半是在排队，得让人看见它没丢
+            val waiting = if (hud.waiting) hud.queued.drop(1) else hud.queued
+            if (waiting.isNotEmpty()) {
+                Row(
+                    Modifier.padding(start = 46.dp, top = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    ZoomIcon(ZoomIcons.Clock, Modifier.size(14.dp), fg2, scaleWithUser = false)
+                    Spacer(Modifier.width(6.dp))
+                    BasicText(queuedLabel(waiting), style = ZoomType.subhead.copy(color = fg2))
                 }
             }
         }

@@ -216,7 +216,12 @@ class ZoomWidgetActionReceiver : BroadcastReceiver() {
                 }
 
                 markWidgetBusy(context, wide, iconId, "${request.cmd.label}中…")
-                when (val r = controller.submitQuick(request)) {
+                when (
+                    val r = controller.submitQuick(request, onWaiting = {
+                        markWidgetBusy(context, wide, iconId, "等待上条…")
+                        showToast(context, "上一条指令未完成，等待后自动执行「${request.cmd.label}」")
+                    })
+                ) {
                     is Outcome.Ok -> {
                         val channel = r.value
                         WidgetSnapshot.write(context, cur.applyOptimistic(request))

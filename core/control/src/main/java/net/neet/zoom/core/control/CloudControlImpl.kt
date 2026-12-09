@@ -485,3 +485,21 @@ private fun needsPinMessage(message: String): Boolean {
         m.contains("控车码") ||
         m.contains("密码")
 }
+
+/**
+ * 车端是不是还在跑上一条。是的话这条不该报失败，该提示后转为等待，上一条结束再自动发。
+ *
+ * `4000` 是网关「现在不收」，但它同时用于长周期的限频
+ * （实测过「15分钟内已下发与预备唤醒」），那种等多久都没用，先排除掉。
+ * 激光版走 MQTT，车端拒绝时回的是原话而不是 `4000`，所以也认明确指向「上一条没完成」的说法。
+ */
+internal fun isPreviousUnfinished(err: Outcome.Err): Boolean {
+    val m = err.message
+    if (LONG_LIMIT_WORDS.any { it in m }) return false
+    if (err.code == CloudControlImpl.BUSY_CODE) return true
+    return PREVIOUS_WORDS.any { it in m } && UNFINISHED_WORDS.any { it in m }
+}
+
+private val LONG_LIMIT_WORDS = listOf("分钟", "小时", "今日", "每天", "次数", "上限")
+private val PREVIOUS_WORDS = listOf("上一条", "上一个", "上条", "前一条", "前一个")
+private val UNFINISHED_WORDS = listOf("未完成", "没完成", "还没", "尚未", "未结束", "执行中", "进行中", "处理中")

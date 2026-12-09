@@ -336,7 +336,29 @@ data class HudState(
     val subtitle: String = "",
     val stage: HudStage = HudStage.Wake,
     val running: Boolean = false,
+    /** 这条在排队等前一条，没有进度可报。 */
+    val waiting: Boolean = false,
     val failed: Boolean = false,
     val done: Boolean = false,
     val channel: ControlChannel? = null,
+    /** 排队等待执行的指令，按先后顺序。 */
+    val queued: List<ControlRequest> = emptyList(),
+)
+
+/** HUD 上「等待执行」那一行：让用户看见后一条没丢，只是排在后面。 */
+fun queuedLabel(queued: List<ControlRequest>): String = when (queued.size) {
+    0 -> ""
+    1 -> "等待执行：${queued[0].cmd.label}"
+    2 -> "等待执行：${queued[0].cmd.label} → ${queued[1].cmd.label}"
+    else -> "等待执行：${queued[0].cmd.label} 等 ${queued.size} 项"
+}
+
+/** 排队等待时 HUD 的样子：没有进度可报，只说明这条在等前一条。 */
+fun ControlRequest.waitingHud(queued: List<ControlRequest>): HudState = HudState(
+    visible = true,
+    title = "${cmd.label} · 等待执行",
+    subtitle = "上一条指令未完成，完成后自动执行",
+    running = true,
+    waiting = true,
+    queued = queued,
 )

@@ -1,11 +1,11 @@
 package net.neet.zoom.core.control
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withTimeoutOrNull
 import net.neet.zoom.core.blekey.BleKeyGateway
 import net.neet.zoom.core.blekey.BleLinkState
@@ -17,6 +17,7 @@ import net.neet.zoom.core.model.ControlRequest
 import net.neet.zoom.core.model.HudStage
 import net.neet.zoom.core.model.HudState
 import net.neet.zoom.core.model.Session
+import net.neet.zoom.core.model.waitingHud
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -47,89 +48,196 @@ class VehicleController @Inject constructor(
     private val cloud: CloudControl,
     private val sessions: net.neet.zoom.core.auth.SessionStore,
 ) {
-    private val mutex = Mutex()
     private val _hud = MutableStateFlow(HudState())
+    private val gate = ControlGate(_hud)
     val hud: StateFlow<HudState> = _hud.asStateFlow()
     val bleState: StateFlow<BleLinkState> = ble.state
 
     /**
      * [submitSilent] 送到就返回，车端还要接着跑几秒，而网关一次只认一条在途指令。
-     * [mutex] 只挡住了「同时发」，挡不住「车还没跑完就发下一条」——
-     * 那种情况服务端回 code=4000，表现出来就是锁车成功、紧跟着的哨兵自己失败。
+     * 闸门只挡住了「同时发」，挡不住「车还没跑完就发下一条」——
+     * 那种情况服务端回 code=4000，这里转成等待并自动重发。
      */
     @Volatile
     private var gatewayBusyUntil = 0L
 
-    suspend fun submit(request: ControlRequest): Outcome<Unit> = mutex.withLock {
+    /**
+     * 用户点的指令。上一条没跑完时这条不丢：提示后转为等待执行，上一条结束后自动发出。
+     * [onWaiting] 在这条被迫等待时调用一次——排在别的指令后面，或被网关以
+     * 「上一条未完成」顶回。返回值始终是这一条自己的执行结果。
+     */
+    suspend fun submit(
+        request: ControlRequest,
+        onWaiting: suspend () -> Unit = {},
+    ): Outcome<Unit> {
         val session = sessions.current() ?: return Outcome.Err("未登录")
-        val preferBle = ble.canHandle(request.cmd)
-        var channel = if (preferBle) ControlChannel.Ble else ControlChannel.Cloud
-        net.neet.zoom.core.common.Diag.i(
-            "ctl",
-            "submit ${request.cmd.cloud} preferBle=$preferBle rke=${ble.rkeReady.value} " +
-                "ble=${ble.state.value} offline=${ble.offlineLeft.value} hasPin=${!request.pin.isNullOrBlank()}",
-        )
-        emit(
-            HudState(
-                visible = true,
-                title = titleOf(request.cmd, channel),
-                subtitle = step(HudStage.Wake, channel),
-                stage = HudStage.Wake,
-                running = true,
-                channel = channel,
-            ),
-        )
-        val result = if (preferBle) {
-            // 已经鉴权就直接写 RKE；刚走远回来还是 Idle/Nearby，HUD 停在「查找车辆」
-            // 让 sendRke 当场扫描握手。以前这里一律切到 Auth，还没连上的人会以为在鉴权，
-            // 实际却因为 canHandle 要求已连接而根本没走蓝牙。
-            if (ble.rkeReady.value) {
-                emit(_hud.value.copy(stage = HudStage.Auth, subtitle = step(HudStage.Auth, channel)))
+        var prompted = false
+        val announce: suspend () -> Unit = {
+            if (!prompted) {
+                prompted = true
+                onWaiting()
             }
-            val bleOut = ble.sendRke(request.cmd)
-            if (bleOut.isSuccess) {
-                net.neet.zoom.core.common.Diag.i("ctl", "ble ok ${request.cmd.cloud}")
-                Outcome.Ok(Unit)
-            } else {
-                channel = ControlChannel.Cloud
-                // 带上蓝牙那边的原话。「近车未响应」把「钥匙额度用尽」「鉴权失败」
-                // 这些能说清的原因全盖掉了，用户只会觉得站在车边还要输 PIN 莫名其妙。
-                val why = bleOut.exceptionOrNull()?.message?.takeIf { it.isNotBlank() } ?: "近车未响应"
-                net.neet.zoom.core.common.Diag.w("ctl", "ble fail ${request.cmd.cloud}: $why → cloud")
-                emit(_hud.value.copy(title = titleOf(request.cmd, channel), channel = channel, subtitle = "$why，改走云端"))
-                cloud.execute(session, request, onStage = { stage ->
-                    emit(_hud.value.copy(stage = stage, subtitle = step(stage, channel), channel = channel))
-                })
-            }
-        } else {
-            cloud.execute(session, request, onStage = { stage ->
-                emit(_hud.value.copy(stage = stage, subtitle = step(stage, channel)))
-            })
         }
+        return gate.enter(request, announce) { runCommand(request, session, announce) }
+    }
+
+    /**
+     * 拿到闸门之后真正下发。网关回「上一条未完成」不当失败：
+     * 转为等待并自动重发，直到车端收下或等满 [BUSY_WAIT_MS]，见 [sendWhenPreviousDone]。
+     */
+    private suspend fun runCommand(
+        request: ControlRequest,
+        session: Session,
+        announce: suspend () -> Unit,
+    ): Outcome<Unit> {
+        val cmd = request.cmd
+        var channel = ControlChannel.Cloud
+        var first = true
+        try {
+            val sent = sendWhenPreviousDone(
+                waitMs = BUSY_WAIT_MS,
+                retryMs = BUSY_RETRY_MS,
+                attempt = {
+                    val preferBle = ble.canHandle(cmd)
+                    channel = if (preferBle) ControlChannel.Ble else ControlChannel.Cloud
+                    if (first) {
+                        net.neet.zoom.core.common.Diag.i(
+                            "ctl",
+                            "submit ${cmd.cloud} preferBle=$preferBle rke=${ble.rkeReady.value} " +
+                                "ble=${ble.state.value} offline=${ble.offlineLeft.value} hasPin=${!request.pin.isNullOrBlank()}",
+                        )
+                        emit(
+                            HudState(
+                                visible = true,
+                                title = titleOf(cmd, channel),
+                                subtitle = step(HudStage.Wake, channel),
+                                stage = HudStage.Wake,
+                                running = true,
+                                channel = channel,
+                                queued = gate.queued,
+                            ),
+                        )
+                    }
+
+                    // 已经鉴权就直接写 RKE；刚走远回来还是 Idle/Nearby，HUD 停在「查找车辆」
+                    // 让 sendRke 当场扫描握手。以前这里一律切到 Auth，还没连上的人会以为在鉴权，
+                    // 实际却因为 canHandle 要求已连接而根本没走蓝牙。
+                    val out = if (preferBle) {
+                        if (first && ble.rkeReady.value) showStage(cmd, HudStage.Auth, ControlChannel.Ble)
+                        val bleOut = ble.sendRke(cmd)
+                        if (bleOut.isSuccess) {
+                            net.neet.zoom.core.common.Diag.i("ctl", "ble ok ${cmd.cloud}")
+                            channel = ControlChannel.Ble
+                            Outcome.Ok(Unit)
+                        } else {
+                            // 带上蓝牙那边的原话。「近车未响应」把「钥匙额度用尽」「鉴权失败」
+                            // 这些能说清的原因全盖掉了，用户只会觉得站在车边还要输 PIN 莫名其妙。
+                            val why = bleOut.exceptionOrNull()?.message?.takeIf { it.isNotBlank() } ?: "近车未响应"
+                            net.neet.zoom.core.common.Diag.w("ctl", "ble fail ${cmd.cloud}: $why → cloud")
+                            channel = ControlChannel.Cloud
+                            if (first) {
+                                patch {
+                                    it.copy(
+                                        title = titleOf(cmd, channel),
+                                        channel = channel,
+                                        subtitle = "$why，改走云端",
+                                    )
+                                }
+                            }
+                            sendViaCloud(request, session, first)
+                        }
+                    } else {
+                        sendViaCloud(request, session, first)
+                    }
+                    first = false
+                    out
+                },
+                onWaiting = announce,
+                waiting = {
+                    net.neet.zoom.core.common.Diag.i("ctl", "wait previous ${cmd.cloud}")
+                    emit(request.waitingHud(gate.queued))
+                },
+            )
+            finish(cmd, channel, sent)
+            return sent
+        } catch (e: CancellationException) {
+            // 场景被中止这类情况：不清的话 HUD 会一直停在「执行中」。
+            emit(HudState())
+            throw e
+        }
+    }
+
+    private suspend fun sendViaCloud(request: ControlRequest, session: Session, first: Boolean): Outcome<Unit> =
+        cloud.execute(
+            session,
+            request,
+            onStage = { stage ->
+                // 重发那几轮停在「等待执行」，直到网关真的收下（Send）才切回正常进度。
+                if (!first && stage != HudStage.Send) return@execute
+                showStage(request.cmd, stage, ControlChannel.Cloud)
+            },
+        )
+
+    private fun showStage(cmd: ControlCmd, stage: HudStage, channel: ControlChannel) {
+        patch {
+            it.copy(
+                title = titleOf(cmd, channel),
+                stage = stage,
+                subtitle = step(stage, channel),
+                running = true,
+                waiting = false,
+                channel = channel,
+            )
+        }
+    }
+
+    private suspend fun finish(cmd: ControlCmd, channel: ControlChannel, result: Outcome<Unit>) {
         when (result) {
             is Outcome.Ok -> {
-                net.neet.zoom.core.common.Diag.i("ctl", "ok ${request.cmd.cloud} via=$channel")
-                emit(_hud.value.copy(stage = HudStage.Ack, subtitle = step(HudStage.Ack, channel), done = true, running = false))
-                delay(900)
-                emit(HudState())
+                net.neet.zoom.core.common.Diag.i("ctl", "ok ${cmd.cloud} via=$channel")
+                patch {
+                    it.copy(
+                        title = titleOf(cmd, channel),
+                        stage = HudStage.Ack,
+                        subtitle = step(HudStage.Ack, channel),
+                        done = true,
+                        running = false,
+                        waiting = false,
+                    )
+                }
+                holdThenClear(900)
             }
             is Outcome.Err -> {
                 net.neet.zoom.core.common.Diag.w(
                     "ctl",
-                    "err ${request.cmd.cloud} via=$channel code=${result.code} ${result.message}",
+                    "err ${cmd.cloud} via=$channel code=${result.code} ${result.message}",
                 )
                 if (result.message == CloudControlImpl.PIN_REQUIRED ||
                     result.message == CloudControlImpl.SMS_REQUIRED
                 ) {
                     emit(HudState())
                 } else {
-                    emit(_hud.value.copy(failed = true, running = false, subtitle = friendlyMessage(result.message), done = false))
-                    delay(1400)
-                    emit(HudState())
+                    patch {
+                        it.copy(
+                            title = titleOf(cmd, channel),
+                            failed = true,
+                            running = false,
+                            waiting = false,
+                            subtitle = friendlyMessage(result.message),
+                            done = false,
+                        )
+                    }
+                    holdThenClear(1400)
                 }
             }
         }
-        result
+    }
+
+    /** 结束态停一会儿让人看清再收起。期间下一条已经接手 HUD 的话就不动它。 */
+    private suspend fun holdThenClear(ms: Long) {
+        val end = _hud.value
+        delay(ms)
+        if (_hud.value == end) emit(HudState())
     }
 
     /**
@@ -145,46 +253,87 @@ class VehicleController @Inject constructor(
     suspend fun submitSilent(
         request: ControlRequest,
         timeoutMs: Long = 10_000,
-    ): Outcome<Unit> = mutex.withLock {
+    ): Outcome<Unit> {
         val session = sessions.current() ?: return Outcome.Err("未登录")
-        val out = withTimeoutOrNull(timeoutMs) { cloud.execute(session, request, awaitAck = false) }
-            ?: Outcome.Err(SILENT_TIMEOUT)
+        val out = gate.silent {
+            withTimeoutOrNull(timeoutMs) { cloud.execute(session, request, awaitAck = false) }
+                ?: Outcome.Err(SILENT_TIMEOUT)
+        }
         if (out is Outcome.Ok) gatewayBusyUntil = System.currentTimeMillis() + SILENT_BUSY_MS
-        out
+        return out
     }
 
     /**
      * 给桌面小组件用的快速通道：近车优先走 BLE 数字钥匙（免 PIN、秒回），
      * 不可用或超时再回落云端快发（不等长轮询，防止 BroadcastReceiver 超时），
      * 并把真实结果（含需要 PIN / 短信验证 / 网关忙）返回给小组件做提示或跳转。
+     *
+     * 和 [submit] 一样不插队：上一条没跑完时先调 [onWaiting]，随后自动执行。
      */
     suspend fun submitQuick(
         request: ControlRequest,
         bleTimeoutMs: Long = 4_500,
         cloudTimeoutMs: Long = 6_000,
-    ): Outcome<ControlChannel> = mutex.withLock {
+        onWaiting: suspend () -> Unit = {},
+    ): Outcome<ControlChannel> {
         val session = sessions.current() ?: return Outcome.Err("未登录")
-        if (ble.canHandle(request.cmd)) {
-            net.neet.zoom.core.common.Diag.i("ctl", "quick ble ${request.cmd.cloud}")
-            val bleOut = withTimeoutOrNull(bleTimeoutMs) { ble.sendRke(request.cmd) }
-            if (bleOut?.isSuccess == true) {
-                net.neet.zoom.core.common.Diag.i("ctl", "quick ble ok ${request.cmd.cloud}")
-                return Outcome.Ok(ControlChannel.Ble)
+        var prompted = false
+        val announce: suspend () -> Unit = {
+            if (!prompted) {
+                prompted = true
+                onWaiting()
             }
-            val why = bleOut?.exceptionOrNull()?.message ?: "蓝牙超时"
-            net.neet.zoom.core.common.Diag.w("ctl", "quick ble fail ${request.cmd.cloud}: $why → cloud")
         }
-        val out = withTimeoutOrNull(cloudTimeoutMs) { cloud.execute(session, request, awaitAck = false) }
-            ?: Outcome.Err(SILENT_TIMEOUT)
-        when (out) {
-            is Outcome.Ok -> {
-                gatewayBusyUntil = System.currentTimeMillis() + SILENT_BUSY_MS
-                net.neet.zoom.core.common.Diag.i("ctl", "quick cloud ok ${request.cmd.cloud}")
-                Outcome.Ok(ControlChannel.Cloud)
+        val giveUpAt = System.currentTimeMillis() + QUICK_BUDGET_MS
+        return withTimeoutOrNull(QUICK_BUDGET_MS) {
+            gate.enter(request, announce) {
+                sendQuick(request, session, bleTimeoutMs, cloudTimeoutMs, giveUpAt, announce)
             }
-            is Outcome.Err -> {
-                net.neet.zoom.core.common.Diag.w("ctl", "quick cloud err ${request.cmd.cloud} code=${out.code} ${out.message}")
-                out
+        } ?: Outcome.Err(QUICK_TIMEOUT)
+    }
+
+    private suspend fun sendQuick(
+        request: ControlRequest,
+        session: Session,
+        bleTimeoutMs: Long,
+        cloudTimeoutMs: Long,
+        giveUpAt: Long,
+        announce: suspend () -> Unit,
+    ): Outcome<ControlChannel> {
+        while (true) {
+            var left = giveUpAt - System.currentTimeMillis()
+            if (left <= 0) return Outcome.Err(QUICK_TIMEOUT)
+            if (ble.canHandle(request.cmd)) {
+                net.neet.zoom.core.common.Diag.i("ctl", "quick ble ${request.cmd.cloud}")
+                val bleOut = withTimeoutOrNull(minOf(bleTimeoutMs, left)) { ble.sendRke(request.cmd) }
+                if (bleOut?.isSuccess == true) {
+                    net.neet.zoom.core.common.Diag.i("ctl", "quick ble ok ${request.cmd.cloud}")
+                    return Outcome.Ok(ControlChannel.Ble)
+                }
+                val why = bleOut?.exceptionOrNull()?.message ?: "蓝牙超时"
+                net.neet.zoom.core.common.Diag.w("ctl", "quick ble fail ${request.cmd.cloud}: $why → cloud")
+            }
+            left = giveUpAt - System.currentTimeMillis()
+            if (left <= 0) return Outcome.Err(QUICK_TIMEOUT)
+            val out = withTimeoutOrNull(minOf(cloudTimeoutMs, left)) { cloud.execute(session, request, awaitAck = false) }
+                ?: Outcome.Err(SILENT_TIMEOUT)
+            when (out) {
+                is Outcome.Ok -> {
+                    gatewayBusyUntil = System.currentTimeMillis() + SILENT_BUSY_MS
+                    net.neet.zoom.core.common.Diag.i("ctl", "quick cloud ok ${request.cmd.cloud}")
+                    return Outcome.Ok(ControlChannel.Cloud)
+                }
+                is Outcome.Err -> {
+                    if (!isPreviousUnfinished(out)) {
+                        net.neet.zoom.core.common.Diag.w("ctl", "quick cloud err ${request.cmd.cloud} code=${out.code} ${out.message}")
+                        return out
+                    }
+                    net.neet.zoom.core.common.Diag.i("ctl", "quick wait previous ${request.cmd.cloud}: ${out.message}")
+                    announce()
+                    val wait = minOf(QUICK_RETRY_MS, giveUpAt - System.currentTimeMillis())
+                    if (wait <= 0) return out
+                    delay(wait)
+                }
             }
         }
     }
@@ -239,6 +388,11 @@ class VehicleController @Inject constructor(
         _hud.value = state
     }
 
+    /** 排队那一行是闸门在别的协程里维护的，改 HUD 一律合并着改，免得把它冲掉。 */
+    private fun patch(block: (HudState) -> HudState) {
+        _hud.update(block)
+    }
+
     private fun titleOf(cmd: ControlCmd, channel: ControlChannel): String =
         cmd.label + if (channel == ControlChannel.Ble) " · 近车蓝牙" else " · 云端控车"
 
@@ -260,5 +414,19 @@ class VehicleController @Inject constructor(
          * 往上取整留一点余量。
          */
         private const val SILENT_BUSY_MS = 8_000L
+
+        /** 网关回「上一条未完成」时最多等多久、隔多久重发一次。 */
+        private const val BUSY_WAIT_MS = 30_000L
+        private const val BUSY_RETRY_MS = 2_500L
+
+        /**
+         * 小组件的广播只给十来秒：等闸门、蓝牙、云端、重发都从这一份时间里扣。
+         * 到点还没发出去就如实回报，不能拖到广播超时。
+         */
+        private const val QUICK_BUDGET_MS = 10_000L
+        private const val QUICK_RETRY_MS = 2_200L
+
+        /** 等上一条的时间用完了，这条没发出去。 */
+        const val QUICK_TIMEOUT = "上一条指令未完成，这条没发出去，请稍后重试"
     }
 }

@@ -3,8 +3,10 @@ package net.neet.zoom.core.control
 import net.neet.zoom.core.common.Outcome
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotEquals
+import kotlin.test.assertTrue
 
 class ControlErrorMappingTest {
 
@@ -40,5 +42,28 @@ class ControlErrorMappingTest {
         assertEquals(CloudControlImpl.PIN_REQUIRED, err.message)
         assertEquals(CloudControlImpl.PIN_WRONG_CODE, err.code)
         assertEquals(serverMsg, err.cause?.message)
+    }
+
+    @Test
+    fun `网关 code 4000 说上一条没完成 要等它跑完再发`() {
+        assertTrue(isPreviousUnfinished(Outcome.Err("上一个指令还没完成", code = "4000")))
+    }
+
+    @Test
+    fun `code 4000 的长周期限频不是在途指令 不能傻等`() {
+        assertFalse(isPreviousUnfinished(Outcome.Err("15分钟内已下发与预备唤醒", code = "4000")))
+        assertFalse(isPreviousUnfinished(Outcome.Err("今日下发次数已达上限", code = "4000")))
+    }
+
+    @Test
+    fun `不走 4000 的通道回原话说到上一条没完成也认`() {
+        assertTrue(isPreviousUnfinished(Outcome.Err("上一条指令还没执行完")))
+    }
+
+    @Test
+    fun `其它失败不当成在途指令`() {
+        assertFalse(isPreviousUnfinished(Outcome.Err("车辆拒绝")))
+        assertFalse(isPreviousUnfinished(Outcome.Err("车辆可能未联网或休眠", code = "500")))
+        assertFalse(isPreviousUnfinished(Outcome.Err("上一条指令执行失败", code = "500")))
     }
 }

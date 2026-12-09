@@ -1037,7 +1037,11 @@ class AppViewModel @Inject constructor(
 
     private fun dispatch(request: ControlRequest, successToast: String? = "${request.cmd.label} 已下发") {
         viewModelScope.launch {
-            when (val r = controller.submit(request)) {
+            when (
+                val r = controller.submit(request, onWaiting = {
+                    toast("上一条指令未完成，「${request.cmd.label}」已转为等待执行，完成后自动发出")
+                })
+            ) {
                 is Outcome.Ok -> {
                     sync.applied(request)
                     if (!successToast.isNullOrBlank()) toast(successToast, ToastKind.Ok)
@@ -1110,8 +1114,7 @@ class AppViewModel @Inject constructor(
      *
      * 光排在 [VehicleSync.settle] 前面还不够：进 App 发的预唤醒、之前一次下拉刷新捅的主动上传
      * 都是「送到就返回」，用户按锁车时车端可能还在跑那一条。所以先等
-     * [VehicleController.awaitGatewayIdle]，再被顶回来还要重试——
-     * 这条没人盯着，多花十几秒也比弹一句失败强。
+     * [VehicleController.awaitGatewayIdle]；再被顶回来的话，`submit` 会自己等待重发。
      *
      * 判断「哨兵已经开着」不能看界面上那份：本车上电开走时自己会退出哨兵，
      * App 在后台常拉不到车况，开完车回来界面上还是出发前的「哨兵开」，
@@ -1135,26 +1138,20 @@ class AppViewModel @Inject constructor(
                 mapOf("sts" to "1", "lv" to v.sentryLv.toString()),
             ),
         )
-        repeat(SENTRY_TRIES) { attempt ->
-            controller.awaitGatewayIdle()
-            // 留给车端的喘息：锁车走蓝牙时云端根本不知道发生过什么，
-            // 走云端时回执已经是 Completed，所以不用等满一条指令的执行时间。
-            delay(SENTRY_GAP_MS)
-            when (val r = controller.submit(sentry)) {
-                is Outcome.Ok -> {
-                    sync.applied(sentry)
-                    toast("锁车回执成功，哨兵已自动开启", ToastKind.Ok)
-                    return
-                }
-                is Outcome.Err -> {
-                    if (r.code != CloudControlImpl.BUSY_CODE || attempt == SENTRY_TRIES - 1) {
-                        // 报错要说清是哪一步挂了：锁车明明成功了，
-                        // 光一句「车辆拒绝」会以为车没锁上。
-                        escalate(sentry, r, prefix = "自动开哨兵失败：")
-                        return
-                    }
-                    delay(SENTRY_RETRY_MS)
-                }
+        controller.awaitGatewayIdle()
+        // 留给车端的喘息：锁车走蓝牙时云端根本不知道发生过什么，
+        // 走云端时回执已经是 Completed，所以不用等满一条指令的执行时间。
+        delay(SENTRY_GAP_MS)
+        // 被网关以「上一条未完成」顶回时 submit 自己会等待重发，这里不用再转圈。
+        when (val r = controller.submit(sentry)) {
+            is Outcome.Ok -> {
+                sync.applied(sentry)
+                toast("锁车回执成功，哨兵已自动开启", ToastKind.Ok)
+            }
+            is Outcome.Err -> {
+                // 报错要说清是哪一步挂了：锁车明明成功了，
+                // 光一句「车辆拒绝」会以为车没锁上。
+                escalate(sentry, r, prefix = "自动开哨兵失败：")
             }
         }
     }
@@ -1251,12 +1248,6 @@ class AppViewModel @Inject constructor(
     companion object {
         /** 锁车与补发哨兵之间的间隔，见 [followUpLockSentry]。 */
         private const val SENTRY_GAP_MS = 760L
-
-        /** 被网关顶回来后重试几次。每次失败 HUD 会红一下，所以别多。 */
-        private const val SENTRY_TRIES = 3
-
-        /** 重试前再多等一会儿：顶回来说明车端上一条比预估的久。 */
-        private const val SENTRY_RETRY_MS = 6_000L
 
         /** 锁车后确认哨兵现状最多等多久。后面本来就要等网关空闲，可以宽一点。 */
         private const val SENTRY_CONFIRM_MS = 4_000L
