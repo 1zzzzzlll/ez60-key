@@ -131,7 +131,7 @@ object WidgetSnapshot {
                 ControlCmd.CloseWindow -> base.copy(windowsOpen = false, optimisticUntil = now + holdMs)
                 ControlCmd.OpenTrunk -> base.copy(trunkOpen = true, optimisticUntil = now + holdMs)
                 ControlCmd.CloseTrunk -> base.copy(trunkOpen = false, optimisticUntil = now + holdMs)
-                ControlCmd.SkyWindowLiftUp -> base.copy(sunroofOpen = true, optimisticUntil = now + holdMs)
+                ControlCmd.OpenDormer -> base.copy(sunroofOpen = true, optimisticUntil = now + holdMs)
                 ControlCmd.CloseDormer -> base.copy(sunroofOpen = false, optimisticUntil = now + holdMs)
                 ControlCmd.SetSentryMode -> {
                     val on = when (request.args["sendSentryModeSwitchSts"] ?: request.args["sts"]) {

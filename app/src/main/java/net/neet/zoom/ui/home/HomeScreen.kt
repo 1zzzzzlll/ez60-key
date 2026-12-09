@@ -341,7 +341,7 @@ fun HomeScreen(
                 fire(QuickKey.Trunk, ControlRequest(cmd)) { onCmd(cmd) }
             }
             WidgetButton.SunroofToggle -> {
-                val cmd = if (shown.sunroofOpen) ControlCmd.CloseDormer else ControlCmd.SkyWindowLiftUp
+                val cmd = if (shown.sunroofOpen) ControlCmd.CloseDormer else ControlCmd.OpenDormer
                 fire(QuickKey.Sunroof, ControlRequest(cmd)) { onCmd(cmd) }
             }
             WidgetButton.SentryToggle -> {

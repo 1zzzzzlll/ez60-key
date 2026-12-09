@@ -140,7 +140,7 @@ object SceneGuard {
         ControlCmd.OpenWindow -> Target(s.windowsOpen, "车窗已经开着", skippable = false)
         ControlCmd.OpenTrunk -> Target(s.trunkOpen, "尾门已经开着")
         ControlCmd.CloseTrunk -> Target(!s.trunkOpen, "尾门已经关着")
-        ControlCmd.SkyWindowLiftUp -> Target(s.sunroofOpen, "遮阳帘已经开着")
+        ControlCmd.OpenDormer -> Target(s.sunroofOpen, "遮阳帘已经开着")
         ControlCmd.CloseDormer -> Target(!s.sunroofOpen, "遮阳帘已经关着")
         ControlCmd.CloseAir -> Target(!s.airOn, "空调本来就没开")
         ControlCmd.OpenAir -> openAir(args, s)
@@ -270,7 +270,7 @@ object SceneGuard {
             ControlCmd.LockDoor, ControlCmd.UnLockDoor -> "lock"
             ControlCmd.OpenWindow, ControlCmd.CloseWindow, ControlCmd.WindowSlit -> "window"
             ControlCmd.OpenTrunk, ControlCmd.CloseTrunk -> "trunk"
-            ControlCmd.SkyWindowLiftUp, ControlCmd.CloseDormer -> "dormer"
+            ControlCmd.OpenDormer, ControlCmd.CloseDormer -> "dormer"
             ControlCmd.SeatHeating, ControlCmd.SeatVentilation -> "seat" + seatZone(step.args)
             ControlCmd.SetSentryMode -> "sentry"
             ControlCmd.RearDefrostCtl -> "rearDefrost"

@@ -197,6 +197,7 @@ class AppViewModel @Inject constructor(
                         carNickname = appearanceStore.carNickname(session?.vin),
                     )
                 }
+                noteSunroofSupport(session?.features ?: CarFeatures.Empty)
                 controller.syncBleKey()
                 if (session != null) {
                     val key = "${session.token}|${session.carId}|${session.vin}"
@@ -357,6 +358,7 @@ class AppViewModel @Inject constructor(
                             ),
                         )
                     }
+                    noteSunroofSupport(r.value.features)
                     activeSessionKey = "${r.value.token}|${r.value.carId}|${r.value.vin}"
                     startPoll()
                     toast("已切换到 ${r.value.displaySeries.ifBlank { vehicle.displayTitle }}", ToastKind.Ok)
@@ -370,6 +372,18 @@ class AppViewModel @Inject constructor(
         }
     }
 
+    private var loggedSunroofFlags: List<Boolean?>? = null
+
+    /**
+     * 把天窗相关的两个能力位记进诊断日志。遮阳帘指令没反应时先看这里：
+     * 服务端按车型下发，为 0 说明这辆车不支持远程开合。
+     */
+    private fun noteSunroofSupport(features: CarFeatures) {
+        val now = listOf(features.flags["#dormerBtn"], features.flags["#SkylightWarpingBtn"])
+        if (now == loggedSunroofFlags) return
+        loggedSunroofFlags = now
+        Diag.i("car", "features #dormerBtn=${now[0]} #SkylightWarpingBtn=${now[1]}")
+    }
     /** 保存当前车辆的本地自定义昵称；留空恢复默认「我的爱车」。 */
     fun setCarNickname(nickname: String) {
         val vin = _state.value.session?.vin

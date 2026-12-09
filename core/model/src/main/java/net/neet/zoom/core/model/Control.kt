@@ -12,7 +12,7 @@ package net.neet.zoom.core.model
  *   代价远大于收益。
  * - [Hold] 长按。留给**会把车厢暴露给外面**的指令：开车窗、车窗留缝、开尾门，
  *   再加上远程启动和慢充枪解锁。遮阳帘是车内的，不暴露车厢，所以还是 [Tap]；
- *   本车没有能掀开的天窗，`SkyWindowLiftUp` / `CloseDormer` 控的都是遮阳帘。
+ *   本车是固定天幕加电动遮阳帘，[ControlCmd.OpenDormer] / [ControlCmd.CloseDormer] 开合的是遮阳帘。
  * - [Pin] 要控车 PIN。
  */
 enum class ConfirmLevel { Tap, Hold, Pin }
@@ -50,7 +50,12 @@ enum class ControlCmd(
     OpenWindow("OpenWindow", "开车窗", ConfirmLevel.Hold, "downWindow"),
     WindowSlit("WindowSlit", "车窗留缝", ConfirmLevel.Hold, null),
     CloseDormer("CloseDormer", "关遮阳帘", ConfirmLevel.Tap, null),
-    SkyWindowLiftUp("SkyWindowLiftUp", "开遮阳帘", ConfirmLevel.Tap, null),
+
+    /**
+     * 遮阳帘「开」发官方的 `OpenDormer`。别换成 `SkyWindowLiftUp`：那条在官方指令表里是
+     * 「天窗翘起」，本车没有能掀起的天窗，网关照收，车端却一直不执行，最后超时。
+     */
+    OpenDormer("OpenDormer", "开遮阳帘", ConfirmLevel.Tap, null),
     CloseTrunk("CloseTrunk", "关尾门", ConfirmLevel.Tap, "closeTrunk"),
     OpenTrunk("OpenTrunk", "开尾门", ConfirmLevel.Hold, "openTrunk"),
     RemoteSearchCar("RemoteSearchCar", "寻车", ConfirmLevel.Tap, "searchCar"),
@@ -214,7 +219,7 @@ fun VehicleSnapshot.applyControl(request: ControlRequest): VehicleSnapshot {
         ControlCmd.OpenWindow -> withWindowsOpen()
         ControlCmd.CloseWindow -> withWindowsClosed()
         ControlCmd.WindowSlit -> copy(diverWindow = 2, passengerWindow = 2, leftRearWindow = 2, rightRearWindow = 2)
-        ControlCmd.SkyWindowLiftUp -> copy(sunroof = 1)
+        ControlCmd.OpenDormer -> copy(sunroof = 1)
         ControlCmd.CloseDormer -> copy(sunroof = 0)
         ControlCmd.OpenTrunk -> copy(trunk = 1, energyTrunk = 1)
         ControlCmd.CloseTrunk -> copy(trunk = 0, energyTrunk = 0)

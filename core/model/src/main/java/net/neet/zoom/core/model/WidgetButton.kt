@@ -104,7 +104,7 @@ fun WidgetButton.resolveRequest(s: WidgetVehicleState): ControlRequest = when (t
     WidgetButton.WindowToggle -> ControlRequest(if (s.windowsOpen) ControlCmd.CloseWindow else ControlCmd.OpenWindow)
     WidgetButton.WindowSlit -> ControlRequest(ControlCmd.WindowSlit)
     WidgetButton.TrunkToggle -> ControlRequest(if (s.trunkOpen) ControlCmd.CloseTrunk else ControlCmd.OpenTrunk)
-    WidgetButton.SunroofToggle -> ControlRequest(if (s.sunroofOpen) ControlCmd.CloseDormer else ControlCmd.SkyWindowLiftUp)
+    WidgetButton.SunroofToggle -> ControlRequest(if (s.sunroofOpen) ControlCmd.CloseDormer else ControlCmd.OpenDormer)
     WidgetButton.SentryToggle -> ControlRequest(
         ControlCmd.SetSentryMode,
         mapOf(

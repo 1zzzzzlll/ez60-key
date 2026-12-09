@@ -63,7 +63,7 @@ class CloudControlImpl @Inject constructor(
         if (taskId.isBlank()) return Outcome.Err("服务未返回任务号")
         onStage(HudStage.Send)
         if (!awaitAck) return Outcome.Ok(Unit)
-        return pollResult(session, taskId)
+        return pollResult(session, taskId, request.cmd)
     }
 
     private suspend fun executeMqtt(
@@ -408,27 +408,32 @@ class CloudControlImpl @Inject constructor(
         }
     }
 
-    private suspend fun pollResult(session: Session, taskId: String): Outcome<Unit> {
-        repeat(40) {
+    private suspend fun pollResult(session: Session, taskId: String, cmd: ControlCmd): Outcome<Unit> {
+        val waitMs = ackWaitMs(cmd)
+        val started = System.currentTimeMillis()
+        var seen = ""
+        var handle = ""
+        var msg = ""
+        while (System.currentTimeMillis() - started < waitMs) {
             delay(800)
             val r = client.postForm(
                 "/app-third/api/control-result/get-control-result",
                 mapOf("token" to session.token, "carId" to session.carId, "id" to taskId),
             )
-            val root = (r as? Outcome.Ok)?.value ?: return@repeat
+            val root = (r as? Outcome.Ok)?.value ?: continue
             val data = unwrapDeep(root)
-            val handle = data.strAny("handleStatus")
-            val msg = data.strAny("handleStatusDesc", "msg", "message", "errorMsg", "resultMsg")
+            handle = data.strAny("handleStatus")
+            msg = data.strAny("handleStatusDesc", "msg", "message", "errorMsg", "resultMsg")
                 .ifBlank { root.str("msg", "message") }
-            when (handle.lowercase()) {
-                "completed", "success", "ok" -> return Outcome.Ok(Unit)
-                "runfailure", "failure", "fail", "failed" -> {
-                    if (msg.contains("已处于") && msg.contains("目标状态")) return Outcome.Ok(Unit)
-                    return Outcome.Err(msg.ifBlank { "车辆拒绝" })
-                }
-                "runing", "running", "initialized", "init", "" -> Unit
+            // 成功的轮询在 HTTP 日志里是略过的；车端迟迟不回执时，全靠这几条看它一直停在哪。
+            if (handle != seen) {
+                seen = handle
+                Diag.i("cloud", "ack ${cmd.cloud} +${System.currentTimeMillis() - started}ms status=${handle.ifBlank { "空" }} msg=$msg")
             }
+            val outcome = ackOutcome(handle, msg)
+            if (outcome != null) return outcome
         }
+        Diag.w("cloud", "ack ${cmd.cloud} timeout ${waitMs}ms status=${handle.ifBlank { "空" }} msg=$msg")
         return Outcome.Err("车辆可能未联网或休眠")
     }
 
@@ -503,3 +508,25 @@ internal fun isPreviousUnfinished(err: Outcome.Err): Boolean {
 private val LONG_LIMIT_WORDS = listOf("分钟", "小时", "今日", "每天", "次数", "上限")
 private val PREVIOUS_WORDS = listOf("上一条", "上一个", "上条", "前一条", "前一个")
 private val UNFINISHED_WORDS = listOf("未完成", "没完成", "还没", "尚未", "未结束", "执行中", "进行中", "处理中")
+
+/**
+ * 等车端回报多久。实测遮阳帘的开合指令下发后，网关要到 60 秒左右才不再把它算作在途；
+ * 按普通指令的时长收工，等到的只能是「车辆可能未联网或休眠」，真正的结果还没出来。
+ */
+internal fun ackWaitMs(cmd: ControlCmd): Long = when (cmd) {
+    ControlCmd.OpenDormer, ControlCmd.CloseDormer -> SLOW_ACK_WAIT_MS
+    else -> ACK_WAIT_MS
+}
+
+private const val ACK_WAIT_MS = 36_000L
+private const val SLOW_ACK_WAIT_MS = 75_000L
+
+/** 回执到了终态就给出结果；还在执行的返回 null，接着轮询。 */
+internal fun ackOutcome(handle: String, msg: String): Outcome<Unit>? = when (handle.lowercase()) {
+    "completed", "success", "ok" -> Outcome.Ok(Unit)
+    "runfailure", "failure", "fail", "failed" ->
+        if (msg.contains("已处于") && msg.contains("目标状态")) Outcome.Ok(Unit) else Outcome.Err(msg.ifBlank { "车辆拒绝" })
+    // 车端收了指令却一直没执行时，服务端最后会判超时并附一句说明，原样给用户。
+    "timeout" -> Outcome.Err(msg.ifBlank { "车辆未在规定时间内执行该指令" })
+    else -> null
+}

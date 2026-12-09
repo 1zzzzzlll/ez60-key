@@ -103,7 +103,7 @@ fun ControlAllScreen(
                         icon = ZoomIcons.Roof,
                         open = vehicle.sunroofOpen,
                         warnWhenOpen = false,
-                        openCmd = ControlCmd.SkyWindowLiftUp,
+                        openCmd = ControlCmd.OpenDormer,
                         closeCmd = ControlCmd.CloseDormer,
                         bleRke = bleRke,
                         onCmd = onCmd,
