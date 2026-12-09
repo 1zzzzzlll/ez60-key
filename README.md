@@ -12,6 +12,64 @@
 
 ---
 
+## 界面预览与动效
+
+> 下列预览图与动效由本项目的设计方案稿渲染，画面中的车辆、账号等信息均为演示数据。
+
+### 首页 · Tech-Flat Bento 座舱
+
+| 车辆首页（增程 · 充电中） | 首页下半屏（功能模块） | 纯电车型 | 浅色模式 |
+| --- | --- | --- | --- |
+| <img src="docs/preview/home-aurora.webp" alt="车辆首页 · 增程车型 · 充电中" width="200"> | <img src="docs/preview/home-lower.webp" alt="首页下半屏的功能模块" width="200"> | <img src="docs/preview/home-ev.webp" alt="纯电车型首页" width="200"> | <img src="docs/preview/home-light.webp" alt="浅色模式首页" width="200"> |
+
+- **双列 Bento 模块**：快捷控车、空调、充电、哨兵、控制、位置、车况 7 个模块，支持长按拖拽调整顺序。
+- **增程 / 纯电自动适配**：增程车型展示综合续航与油、电分段续航；充电时车头侧显示脉冲光束与实时功率。
+- **深色 / 浅色外观**：可跟随系统，也可手动切换。
+
+### 5 套科技主题
+
+主题配色随「主题与尺寸控制台」即时切换，其中「车漆共生」跟随原厂车漆颜色。
+
+| 极光座舱（默认） | 魂动赤曜 | 暗夜紫晶 | 钛影极黑 | 车漆共生 |
+| --- | --- | --- | --- | --- |
+| <img src="docs/preview/home-aurora.webp" alt="极光座舱主题" width="160"> | <img src="docs/preview/home-crimson.webp" alt="魂动赤曜主题" width="160"> | <img src="docs/preview/home-nebula.webp" alt="暗夜紫晶主题" width="160"> | <img src="docs/preview/home-stealth.webp" alt="钛影极黑主题" width="160"> | <img src="docs/preview/home-paint.webp" alt="车漆共生主题" width="160"> |
+
+### 功能界面
+
+| 空调 | 全部车控 | 能量 | 停车守卫 |
+| --- | --- | --- | --- |
+| <img src="docs/preview/climate.webp" alt="空调页面：温度拨盘、除霜、座椅加热通风" width="200"> | <img src="docs/preview/control.webp" alt="全部车控页面" width="200"> | <img src="docs/preview/energy.webp" alt="能量页面：充电功率、续航、预约充电" width="200"> | <img src="docs/preview/guard.webp" alt="停车守卫页面：寻车与哨兵模式" width="200"> |
+
+| 车辆健康报告 | 主题与尺寸控制台 | 控车安全校验 | 登录页 |
+| --- | --- | --- | --- |
+| <img src="docs/preview/health.webp" alt="车辆健康报告：报警位、胎压、动力电池" width="200"> | <img src="docs/preview/appearance.webp" alt="主题与尺寸控制台" width="200"> | <img src="docs/preview/pin.webp" alt="控车 PIN 码安全校验" width="200"> | <img src="docs/preview/login.webp" alt="登录页" width="200"> |
+
+| 我的 | 设置 |
+| --- | --- |
+| <img src="docs/preview/me.webp" alt="我的页面" width="200"> | <img src="docs/preview/settings.webp" alt="设置页面" width="200"> |
+
+### 桌面小组件与图标
+
+| 2×2 电量小组件 与 4×2 控车小组件 |
+| --- |
+| <img src="docs/preview/widgets.webp" alt="桌面小组件：2×2 电量小组件和 4×2 控车小组件" width="640"> |
+
+| 「光刃 Z」桌面图标：4 套配色、自适应遮罩与 Android 13+ 单色图标 |
+| --- |
+| <img src="docs/preview/launcher-icons.webp" alt="桌面图标的 4 套配色、自适应遮罩与单色图标" width="640"> |
+
+### 动效演示
+
+| 充电脉冲光束 | 切换科技主题 | 控车指令进度 |
+| --- | --- | --- |
+| <img src="docs/preview/anim-charging.gif" alt="充电时车头侧的脉冲光束动效" width="250"> | <img src="docs/preview/anim-theme.gif" alt="依次切换 5 套科技主题" width="250"> | <img src="docs/preview/anim-control.gif" alt="控车指令的四段进度：唤醒、鉴权、下发、执行成功" width="250"> |
+
+| 页面切换与空调调温 | 主题与尺寸控制台 |
+| --- | --- |
+| <img src="docs/preview/anim-nav.gif" alt="首页进入空调页、调节温度后返回的页面切换动效" width="250"> | <img src="docs/preview/anim-appearance.gif" alt="打开主题与尺寸控制台并切换主题" width="250"> |
+
+---
+
 ## 上游致谢与派生说明
 
 - **上游项目**：[NEETLee/zoom](https://github.com/NEETLee/zoom)（基于 GPL-3.0 协议开源，本分支从上游提交 `f91edec` 派生）。
@@ -21,8 +79,8 @@
 ### 相对上游的主要增强与改动
 
 - **Tech-Flat Bento 视觉重构（v0.2.0）**：首页采用双列 Bento 功能模块布局，支持长按拖拽自由调整模块排序；底部切换为悬浮磨砂玻璃胶囊导航栏，并系统性修复各二级页面底部被底栏遮挡的滚动留白问题。
-- **主题与尺寸控制台（Cockpit Studio）**：点击首页右上角即可呼出控制台，支持 **5 套科技主题**（极光座舱、脉冲青、赛道钛银、星云紫、熔岩绯红）与原厂 **8 色车漆**联动、**4 档科技感浓淡度**（极简 / 轻度 / 均衡 / 浓烈）、深色/浅色/跟随系统外观，以及 **图标缩放、UI 密度、字号缩放、圆角风格** 独立调节。
-- **动态桌面图标切换（光刃 Z）**：内置 4 套 Adaptive Icon 配色（极光青 / 熔岩红 / 星云紫 / 赛道钛银）及 Android 13+ Monochrome 单色图标，支持在控制台或设置页直接切换。
+- **主题与尺寸控制台（Cockpit Studio）**：点击首页右上角即可呼出控制台，支持 **5 套科技主题**（极光座舱、魂动赤曜、暗夜紫晶、钛影极黑、车漆共生）与原厂 **8 色车漆**联动、**4 档科技感浓淡度**（极简 / 轻度 / 均衡 / 浓烈）、深色/浅色/跟随系统外观，以及 **图标缩放、UI 密度、字号缩放、圆角风格** 独立调节。
+- **动态桌面图标切换（光刃 Z）**：内置 4 套 Adaptive Icon 配色（极光钛青 / 魂动赤曜 / 暗夜紫晶 / 液态水银）及 Android 13+ Monochrome 单色图标，支持在控制台或设置页直接切换。
 - **首页交互与充电视觉升级**：
   - 增程/纯电车型油电续航采用统一规格徽标展示。
   - 车辆充电时在车头侧渲染科幻双轨脉冲电枪，向车身发射分段能量光束并展示实时功率读数。
