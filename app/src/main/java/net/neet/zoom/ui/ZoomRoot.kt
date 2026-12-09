@@ -295,6 +295,7 @@ fun ZoomRoot(
                                 hud = app.hud,
                                 pinOpen = app.pinPending != null,
                                 appearance = app.appearance,
+                                features = app.features,
                                 hasAlerts = app.alerts.isNotEmpty(),
                                 onSentry = { on ->
                                     appVm.requestControl(
@@ -403,6 +404,7 @@ fun ZoomRoot(
                             onBack = nav::back,
                             vehicle = app.vehicle,
                             bleRke = app.bleRke,
+                            features = app.features,
                             onCmd = appVm::requestControl,
                             onToggleLock = appVm::toggleLock,
                         )

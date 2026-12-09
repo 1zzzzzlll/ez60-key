@@ -62,6 +62,7 @@ import net.neet.zoom.core.designsystem.theme.ZoomTheme
 import net.neet.zoom.core.designsystem.theme.ZoomType
 import net.neet.zoom.core.designsystem.theme.num
 import net.neet.zoom.core.model.ConfirmLevel
+import net.neet.zoom.core.model.CarFeatures
 import net.neet.zoom.core.model.ControlCmd
 import net.neet.zoom.core.model.IovSignals
 import net.neet.zoom.core.model.VehicleSnapshot
@@ -84,31 +85,36 @@ fun ControlAllScreen(
     onBack: () -> Unit,
     vehicle: VehicleSnapshot,
     bleRke: Boolean,
+    features: CarFeatures = CarFeatures.Empty,
     onCmd: (ControlCmd) -> Unit,
     onToggleLock: (ControlCmd) -> Unit,
 ) {
+    // 这辆车没有天窗能力时，遮阳帘的卡片和状态行都不出现：点了只会等一分钟再失败。
+    val sunroof = features.sunroof
     Column(Modifier.fillMaxSize()) {
         ZoomNavBar("全部车控", onBack)
         LazyColumn(Modifier.fillMaxSize(), contentPadding = zoomPanePadding(tabs = false)) {
-            item { Overview(vehicle) }
+            item { Overview(vehicle, sunroof) }
             item { ZoomSection("车门") }
             item { LockCard(vehicle, onToggleLock) }
             item { ZoomSection("车窗", windowSummary(vehicle.windowMode())) }
             item { WindowCard(vehicle, bleRke, onCmd) }
-            item { ZoomSection("遮阳帘与尾门") }
+            item { ZoomSection(if (sunroof) "遮阳帘与尾门" else "尾门") }
             item {
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    OpenCloseCard(
-                        title = "遮阳帘",
-                        icon = ZoomIcons.Roof,
-                        open = vehicle.sunroofOpen,
-                        warnWhenOpen = false,
-                        openCmd = ControlCmd.OpenDormer,
-                        closeCmd = ControlCmd.CloseDormer,
-                        bleRke = bleRke,
-                        onCmd = onCmd,
-                        modifier = Modifier.weight(1f),
-                    )
+                    if (sunroof) {
+                        OpenCloseCard(
+                            title = "遮阳帘",
+                            icon = ZoomIcons.Roof,
+                            open = vehicle.sunroofOpen,
+                            warnWhenOpen = false,
+                            openCmd = ControlCmd.OpenDormer,
+                            closeCmd = ControlCmd.CloseDormer,
+                            bleRke = bleRke,
+                            onCmd = onCmd,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
                     OpenCloseCard(
                         title = "尾门",
                         icon = ZoomIcons.Trunk,
@@ -131,7 +137,7 @@ fun ControlAllScreen(
 // ---------------------------------------------------------------- 状态总览
 
 @Composable
-private fun Overview(v: VehicleSnapshot) {
+private fun Overview(v: VehicleSnapshot, sunroof: Boolean = true) {
     val c = ZoomTheme.colors
     val mode = v.windowMode()
     val warns = buildList {
@@ -160,7 +166,7 @@ private fun Overview(v: VehicleSnapshot) {
                 Spacer(Modifier.height(12.dp))
                 StatusLine("车门", if (v.doorsLocked) "已锁" else "未锁", warn = !v.doorsLocked, divider = false)
                 StatusLine("车窗", mode.label, warn = mode != WindowMode.Closed)
-                StatusLine("遮阳帘", if (v.sunroofOpen) "打开" else "关闭", warn = false)
+                if (sunroof) StatusLine("遮阳帘", if (v.sunroofOpen) "打开" else "关闭", warn = false)
                 StatusLine("尾门", if (v.trunkOpen) "打开" else "关闭", warn = v.trunkOpen)
             }
         }

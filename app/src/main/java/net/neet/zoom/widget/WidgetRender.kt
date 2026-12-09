@@ -24,9 +24,11 @@ import net.neet.zoom.core.auth.VehicleRepository
 import net.neet.zoom.core.designsystem.theme.ZoomColors
 import net.neet.zoom.core.designsystem.theme.zoomColors
 import net.neet.zoom.core.model.Appearance
+import net.neet.zoom.core.model.CarFeatures
 import net.neet.zoom.core.model.ControlRequest
 import net.neet.zoom.core.model.ThemeMode
 import net.neet.zoom.core.model.WidgetButton
+import net.neet.zoom.core.model.supportedOn
 import net.neet.zoom.core.model.formatWidgetRangeSmall
 import net.neet.zoom.core.model.resolveRequest
 import net.neet.zoom.data.AppearanceStore
@@ -46,6 +48,10 @@ internal fun widgetDeps(context: Context): WidgetDeps =
 /** 小组件跟 App 用同一份外观设置：深浅色 + 车漆主题色 + 自定义按钮。 */
 internal fun widgetAppearance(context: Context): Appearance =
     widgetDeps(context).appearance().state.value
+
+/** 小组件只画这辆车有的按钮：换车或能力位变了，已保存的按钮里不支持的那几个不再画。 */
+private fun widgetFeatures(context: Context): CarFeatures =
+    widgetDeps(context).sessions().current()?.features ?: CarFeatures.Empty
 
 /**
  * 按缓存重绘桌面上所有 zoom 小组件。直接 `updateAppWidget`，不绕系统广播。
@@ -151,7 +157,7 @@ internal fun renderWidget(
     wide: Boolean,
     data: WidgetSnapshot.Data = WidgetSnapshot.read(context),
     appearance: Appearance = widgetAppearance(context),
-    buttons: List<WidgetButton> = appearance.widgetButtons,
+    buttons: List<WidgetButton> = appearance.widgetButtons.supportedOn(widgetFeatures(context)),
     interactive: Boolean = true,
 ): RemoteViews {
     val views = RemoteViews(context.packageName, if (wide) R.layout.widget_wide else R.layout.widget_small)

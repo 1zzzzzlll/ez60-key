@@ -132,6 +132,7 @@ import net.neet.zoom.core.designsystem.theme.ZoomTheme
 import net.neet.zoom.core.designsystem.theme.ZoomType
 import net.neet.zoom.core.designsystem.theme.num
 import net.neet.zoom.core.model.Appearance
+import net.neet.zoom.core.model.CarFeatures
 import net.neet.zoom.core.model.ControlCmd
 import net.neet.zoom.core.model.ControlRequest
 import net.neet.zoom.core.model.HomeModule
@@ -140,6 +141,7 @@ import net.neet.zoom.core.model.PaintId
 import net.neet.zoom.core.model.QuickButtons
 import net.neet.zoom.core.model.Session
 import net.neet.zoom.core.model.VehicleSnapshot
+import net.neet.zoom.core.model.supportedOn
 import net.neet.zoom.core.model.WidgetButton
 import net.neet.zoom.core.model.applyControl
 import net.neet.zoom.core.model.resolvedAirTemp
@@ -225,6 +227,7 @@ fun HomeScreen(
     hud: HudState = HudState(),
     pinOpen: Boolean = false,
     appearance: Appearance = Appearance(),
+    features: CarFeatures = CarFeatures.Empty,
     hasAlerts: Boolean = false,
     onBell: () -> Unit,
     onAll: () -> Unit,
@@ -452,7 +455,7 @@ fun HomeScreen(
                         if (mod == HomeModule.Quick) {
                             QuickModuleCard(
                                 v = shown,
-                                slots = appearance.quickButtons,
+                                slots = appearance.quickButtons.supportedOn(features),
                                 busy = pending?.first,
                                 popKey = popKey,
                                 popToken = popToken,

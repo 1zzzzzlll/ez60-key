@@ -61,6 +61,13 @@ data class CarFeatures(val flags: Map<String, Boolean>) {
     val frontDefrost: Boolean get() = onOrUnknown("#frontDefrost")
     val rearDefrost: Boolean get() = onOrUnknown("#rearDefrost")
 
+    /**
+     * 天窗 / 遮阳帘的开合。服务端按车型下发 `#dormerBtn`，实测 EZ-60 上是 0：
+     * 这时下发开合指令，车端约一分钟后只回「控制器响应超时」。
+     * 拿不到配置时按「有」处理。
+     */
+    val sunroof: Boolean get() = flags["#dormerBtn"] != false
+
     private fun gears(prefix: String): Int =
         (3 downTo 1).firstOrNull { on("$prefix$it") } ?: 3
 

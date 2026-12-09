@@ -21,7 +21,7 @@ enum class WidgetButton(
     WindowToggle("window", "车窗", "开车窗 / 关车窗", stateful = true),
     WindowSlit("slit", "车窗留缝", "四窗降下留缝透气", requires = "#WindowSeamsBtn"),
     TrunkToggle("trunk", "尾门", "开尾门 / 关尾门", stateful = true),
-    SunroofToggle("sunroof", "遮阳帘", "开遮阳帘 / 关遮阳帘", stateful = true),
+    SunroofToggle("sunroof", "遮阳帘", "开遮阳帘 / 关遮阳帘", stateful = true, requires = "#dormerBtn"),
     SentryToggle("sentry", "哨兵模式", "开启 / 关闭哨兵守护", stateful = true),
     FrontDefrost("front_defrost", "前除霜", "开启 / 关闭前风挡除霜", stateful = true, requires = "#frontDefrost"),
     RearDefrost("rear_defrost", "后除霜", "开启 / 关闭后风挡除霜", stateful = true, requires = "#rearDefrost"),
@@ -60,11 +60,13 @@ enum class WidgetButton(
         fun serializeList(list: List<WidgetButton>): String =
             normalize(list).joinToString(",") { it.key }
 
-        fun available(features: CarFeatures): List<WidgetButton> = entries.filter {
-            it.requires.isBlank() || features.flags[it.requires] != false
-        }
+        fun available(features: CarFeatures): List<WidgetButton> = entries.supportedOn(features)
     }
 }
+
+/** 按钮列表里去掉这辆车没有的能力对应的那几个；已经保存过的快捷按钮和小组件按钮都过这一道。 */
+fun List<WidgetButton>.supportedOn(features: CarFeatures): List<WidgetButton> =
+    filter { it.requires.isBlank() || features.flags[it.requires] != false }
 
 /**
  * 小组件用来判定各状态开关按钮目标指令的轻量车况视图。
