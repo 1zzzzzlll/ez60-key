@@ -1,22 +1,42 @@
-# zoom.
+# ez60-key (`zoom.` 科技视觉与自定义增强分支)
 
-> *Soul of motion.*
+> *Soul of motion — Tech-Flat Cockpit Edition.*
 
-一款专为长安马自达 **EZ-60** 打造的极简第三方 Android 控车客户端。
-无开屏广告、无社区信息流、无第三方埋点，只保留车主每天真正用到的车况与车控能力。
+一款专为长安马自达 **EZ-60** 打造的极简第三方 Android 控车客户端衍生分支，基于开源项目 [**NEETLee/zoom**](https://github.com/NEETLee/zoom) 持续演进。  
+无开屏广告、无社区信息流、无第三方埋点，在保留完整车况、云端/蓝牙双通道控车与车辆健康能力的基础上，重点强化了 **Tech-Flat Bento 座舱视觉体系、主题与尺寸控制台、可自定义桌面小组件与动态桌面图标**。
 
-[![Release](https://img.shields.io/github/v/release/NEETLee/zoom?style=flat-square)](https://github.com/NEETLee/zoom/releases)
-[![CI](https://img.shields.io/github/actions/workflow/status/NEETLee/zoom/ci.yml?style=flat-square&label=CI)](https://github.com/NEETLee/zoom/actions/workflows/ci.yml)
+[![Upstream: NEETLee/zoom](https://img.shields.io/badge/Upstream-NEETLee%2Fzoom-6E7681?style=flat-square)](https://github.com/NEETLee/zoom)
+[![CI](https://img.shields.io/github/actions/workflow/status/1zzzzzlll/ez60-key/ci.yml?style=flat-square&label=CI)](https://github.com/1zzzzzlll/ez60-key/actions/workflows/ci.yml)
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue?style=flat-square)](LICENSE)
 ![Android](https://img.shields.io/badge/Android-8.0%2B%20(API%2026)-3DDC84?style=flat-square)
 
 ---
 
+## 上游致谢与派生说明
+
+- **上游项目**：[NEETLee/zoom](https://github.com/NEETLee/zoom)（基于 GPL-3.0 协议开源，本分支从上游提交 `f91edec` 派生）。
+- **致谢声明**：核心车联网协议适配、近车 BLE 数字钥匙、云端/蓝牙双通道调度、GB/T 32960 车辆健康解析与原始应用架构均源自上游作者 **NEETLee** 与 `zoom.` 项目贡献者。
+- **修改声明（GPL-3.0 §5(a)）**：本仓库 `1zzzzzlll/ez60-key` 为 2026 年起维护的修改衍生版本，继续遵循 **GNU General Public License v3.0 (GPL-3.0)** 开源。
+
+### 相对上游的主要增强与改动
+
+- **Tech-Flat Bento 视觉重构（v0.2.0）**：首页采用双列 Bento 功能模块布局，支持长按拖拽自由调整模块排序；底部切换为悬浮磨砂玻璃胶囊导航栏，并系统性修复各二级页面底部被底栏遮挡的滚动留白问题。
+- **主题与尺寸控制台（Cockpit Studio）**：点击首页右上角即可呼出控制台，支持 **5 套科技主题**（极光座舱、脉冲青、赛道钛银、星云紫、熔岩绯红）与原厂 **8 色车漆**联动、**4 档科技感浓淡度**（极简 / 轻度 / 均衡 / 浓烈）、深色/浅色/跟随系统外观，以及 **图标缩放、UI 密度、字号缩放、圆角风格** 独立调节。
+- **动态桌面图标切换（光刃 Z）**：内置 4 套 Adaptive Icon 配色（极光青 / 熔岩红 / 星云紫 / 赛道钛银）及 Android 13+ Monochrome 单色图标，支持在控制台或设置页直接切换。
+- **首页交互与充电视觉升级**：
+  - 增程/纯电车型油电续航采用统一规格徽标展示。
+  - 车辆充电时在车头侧渲染科幻双轨脉冲电枪，向车身发射分段能量光束并展示实时功率读数。
+  - 快捷控车支持 **2–8 个按钮自由增删与拖拽排序**，点击即刻触发。
+  - 空调卡片内置 `−/+` 快捷调温按钮。
+- **HUD 风格登录页与车辆健康诊断页**：升级登录页与车辆健康报告弹窗视觉，完整保留 20 项 GB/T 32960 报警位、故障码、四轮胎压、三电与增程器全部监测指标。
+- **桌面小组件增强**：4×2 桌面小组件支持自定义快捷控车按钮、同步应用当前主题配色，并在增程车型上展示油/电分段续航信息。
+
+---
+
 ## 下载安装
 
-前往 [Releases](https://github.com/NEETLee/zoom/releases) 下载最新正式签名安装包（`zoom-v*.apk`），每个版本均由 GitHub Actions 自动测试、签名打包并附带 `.sha256` 校验文件。
-
-- 系统要求：Android 8.0（API 26）及以上
+- 前往本分支 [Releases](https://github.com/1zzzzzlll/ez60-key/releases) 下载构建产物；如需获取原版极简体验，也可访问上游 [NEETLee/zoom Releases](https://github.com/NEETLee/zoom/releases)。
+- 系统要求：Android 8.0（API 26）及以上。
 
 ## 车型适配现状
 
@@ -26,25 +46,26 @@
 | **EZ-60 激光版**（纯电 / 增程） | 完整支持（实时通道） | 空调 / 前后除霜 / 座椅加热通风已支持，其余指令持续完善中 | — |
 | **EZ-6** | 未实车测试 | 未实车测试 | 未实车测试 |
 
-- **关于 EZ-6**：项目目前主要围绕 **EZ-60** 进行实车打磨；**EZ-6** 虽同属长安马自达车联网体系，但尚未经过实车验证，不保证各项车况与控车功能可用，欢迎 EZ-6 车主通过 Issues 反馈实测情况或提交 PR 一起完善。
+- **关于 EZ-6**：项目目前主要围绕 **EZ-60** 进行实车打磨；**EZ-6** 虽同属长安马自达车联网体系，但尚未经过实车验证，不保证各项车况与控车功能可用，欢迎反馈实测情况。
 - 支持账号下**多车切换**（含亲友分享钥匙授权车辆），并可在设置页按车辆分别自定义本地昵称。
 - 纯电与增程车型自动适配首页续航展示、能量页油电指标与车辆健康页增程器状态。
 
 ## 核心特性
 
-- **克制、快响应的首页体验**
-  - 内置官方 8 色车漆主题与深/浅/跟随系统外观模式，色彩随车漆联动。
-  - 纯电车型采用主题色细长电量条；增程车型清晰展示综合续航与油/电分段数据。
-  - 车门锁、空调、车窗、尾门、寻车快捷操作；远程开窗/开尾门等高风险动作需长按防误触，近车蓝牙连通后自动降级为轻点。
+- **可定制的座舱首页**
+  - 内置 5 套科技主题、原厂 8 色车漆主题、4 档科技感浓淡度与深/浅/跟随系统外观模式。
+  - 纯电车型采用主题色电量条；增程车型清晰展示综合续航与油/电分段数据。
+  - 车门锁、空调、车窗、尾门、寻车等快捷操作支持自定义 2–8 项按钮组合及顺序；远程开窗/开尾门等高风险动作支持防误触策略，近车蓝牙连通后自动降级为轻点。
+  - 首页 7 大功能模块支持长按拖拽排序，空调模块支持原地 `−/+` 调温。
 - **近车蓝牙数字钥匙**
   - 自动发现并连接车辆，近场优先走蓝牙控车，蓝牙不可用或离线额度耗尽时自动回退云端。
 - **空调与座椅舒适控制**
   - 温度拨盘、前/后除霜、空气净化、主副驾三档加热/通风、方向盘加热与预约空调。
 - **能量管理与车辆健康**
   - 充放电实时功率与预计充满时间、预约充电/电池预热、家充桩蓝牙管理、行程与电费记录。
-  - 车辆健康面板覆盖 20 项 GB/T 32960 安全报警位、4 组故障码计数、四轮胎压、动力电池单体压差/电压/电芯温度/绝缘电阻/总压总流、低压蓄电池电压，以及增程车型的增程器运行状态/累计里程/水温/综合油耗。
+  - HUD 车辆健康面板覆盖 20 项 GB/T 32960 安全报警位、4 组故障码计数、四轮胎压、动力电池单体压差/电压/电芯温度/绝缘电阻/总压总流、低压蓄电池电压，以及增程车型的增程器运行状态/累计里程/水温/综合油耗。
 - **更多日常工具**
-  - 桌面小组件（电量、续航、锁车状态）。
+  - 可自定义按钮与主题同步的桌面小组件（电量、油/电续航、锁车状态）。
   - 自定义联动场景、锁车自动开哨兵模式。
   - 每日自动签到、会员日提醒、车机 OTA 状态查看与驾驶指南。
 
@@ -63,7 +84,7 @@
 ./gradlew assembleRelease
 ```
 
-如需本地构建正式签名 Release 包，在项目根目录创建 `keystore.properties`（已在 `.gitignore` 中排除，切勿提交）：
+如需本地构建正式签名 Release 包，在项目根目录创建 `keystore.properties`（已在 `.gitignore` 中排除，切勿提交到公开仓库）：
 
 ```properties
 storeFile=/path/to/release.jks
@@ -75,11 +96,11 @@ keyPassword=your_key_password
 ## 模块结构
 
 ```text
-├── app                 # Jetpack Compose UI、ViewModel、桌面小组件与后台任务
+├── app                 # Jetpack Compose UI、Cockpit Studio 控制台、ViewModel、桌面小组件与后台任务
 └── core
     ├── common          # 通用结果封装与本地诊断日志
-    ├── model           # 车况、健康、控车、场景与会话领域模型
-    ├── designsystem    # 主题色板、排版、图标与基础组件
+    ├── model           # 车况、健康、控车、外观配置、场景与会话领域模型
+    ├── designsystem    # 主题色板、科技感参数、尺寸缩放、图标与基础组件
     ├── network         # 网络客户端、签名拦截器与令牌刷新
     ├── sign            # 社区请求签名与摘要算法
     ├── auth            # 登录鉴权、车辆管理、车况与实时通道
@@ -90,9 +111,10 @@ keyPassword=your_key_password
 
 ## 隐私与声明
 
-- **数据仅存本机**：所有登录态、车况缓存、自定义昵称、行程记录与诊断日志均仅保存在本地设备，不经过任何第三方服务器，不含统计 SDK 或广告代码。
+- **数据仅存本机**：所有登录态、车况缓存、外观配置、自定义昵称、行程记录与诊断日志均仅保存在本地设备，不经过任何第三方服务器，不含统计 SDK 或广告代码。
 - **开源性质**：本项目为车主个人开发维护的第三方非官方应用，与长安马自达无隶属关系。请合理使用远程控车功能并注意行车与用车安全。
 
-## 开源协议
+## 开源协议与第三方致谢
 
-本项目基于 [GNU General Public License v3.0 (GPL-3.0)](LICENSE) 开源。你可以自由阅读、修改和分发源码，但任何衍生修改版本若对外分发，须继续采用 GPL-3.0 协议开源并保留原作者署名。
+- **主开源协议**：本项目与上游 [NEETLee/zoom](https://github.com/NEETLee/zoom) 均基于 [GNU General Public License v3.0 (GPL-3.0)](LICENSE) 开源。你可以自由阅读、修改和分发源码，但任何衍生修改版本若对外分发，**必须继续采用 GPL-3.0 协议开源、保留原作者及上游署名，并注明修改内容与公开完整源码**。
+- **第三方图标**：应用内图标资源来自 [MingCute](https://www.mingcute.com/)（基于 Apache-2.0 协议，详见 [MingCute-LICENSE.txt](core/designsystem/third_party/MingCute-LICENSE.txt)）。
