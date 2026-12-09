@@ -1,5 +1,6 @@
 package net.neet.zoom.ui.home
 
+import android.os.SystemClock
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.Animatable
@@ -7,6 +8,7 @@ import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.VectorConverter
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
@@ -23,13 +25,14 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitLongPressOrCancellation
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
@@ -54,10 +57,13 @@ import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -83,11 +89,13 @@ import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.layout
-import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.PlatformTextStyle
@@ -104,6 +112,7 @@ import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import net.neet.zoom.core.blekey.BleLinkState
 import net.neet.zoom.core.designsystem.component.ZoomIcon
 import net.neet.zoom.core.designsystem.component.ZoomPullRefresh
@@ -336,9 +345,6 @@ fun HomeScreen(
 
     var reorderMode by remember { mutableStateOf(false) }
     val currentModules by rememberUpdatedState(appearance.homeModules)
-    val moduleBounds = remember { mutableStateMapOf<HomeModule, Rect>() }
-    var draggingMod by remember { mutableStateOf<HomeModule?>(null) }
-    var dragModDelta by remember { mutableStateOf(Offset.Zero) }
 
     fun moveModule(mod: HomeModule, dir: Int) {
         val list = currentModules.toMutableList()
@@ -353,7 +359,6 @@ fun HomeScreen(
         }
     }
 
-    val bentoRows = remember(appearance.homeModules) { buildBentoRows(appearance.homeModules) }
     val listState = rememberLazyListState()
 
     Box(Modifier.fillMaxSize()) {
@@ -392,157 +397,72 @@ fun HomeScreen(
                         HeroMeta(shown, ble)
                     }
                 }
-                items(bentoRows.size, key = { idx ->
-                    when (val row = bentoRows[idx]) {
-                        BentoRowSpec.FullQuick -> "row-quick"
-                        is BentoRowSpec.PairRow -> "row-" + row.items.joinToString("-") { it.key }
-                    }
-                }) { rowIdx ->
-                    when (val row = bentoRows[rowIdx]) {
-                        BentoRowSpec.FullQuick -> {
-                            val idx = appearance.homeModules.indexOf(HomeModule.Quick)
-                            ModuleDragWrapper(
-                                mod = HomeModule.Quick,
-                                isDragging = draggingMod == HomeModule.Quick,
-                                dragDelta = if (draggingMod == HomeModule.Quick) dragModDelta else Offset.Zero,
-                                boundsMap = moduleBounds,
-                                currentModules = currentModules,
-                                onStartDrag = {
-                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    reorderMode = true
-                                    draggingMod = HomeModule.Quick
-                                    dragModDelta = Offset.Zero
+                item(key = "bento-grid") {
+                    BentoModulesGrid(
+                        modules = appearance.homeModules,
+                        gap = d.cardGap,
+                        reorderMode = reorderMode,
+                        onEnterReorderMode = { reorderMode = true },
+                        onReorderModules = onReorderModules,
+                    ) { mod, isDragging, idx ->
+                        if (mod == HomeModule.Quick) {
+                            QuickModuleCard(
+                                v = shown,
+                                slots = appearance.quickButtons,
+                                busy = pending?.first,
+                                popKey = popKey,
+                                popToken = popToken,
+                                reorderMode = reorderMode,
+                                canMovePrev = idx > 0,
+                                canMoveNext = idx in 0 until appearance.homeModules.lastIndex,
+                                onMovePrev = { moveModule(HomeModule.Quick, -1) },
+                                onMoveNext = { moveModule(HomeModule.Quick, 1) },
+                                onTapQuick = ::tapQuick,
+                                onReorderQuick = onReorderQuick,
+                                onEditQuick = onEditQuick,
+                                isModuleDragging = isDragging,
+                            )
+                        } else {
+                            BentoModuleCard(
+                                mod = mod,
+                                v = shown,
+                                bleRke = bleRke,
+                                homeTemp = homeTemp,
+                                sentryBusy = pending?.first == QuickKey.Sentry,
+                                reorderMode = reorderMode,
+                                canMovePrev = idx > 0,
+                                canMoveNext = idx in 0 until appearance.homeModules.lastIndex,
+                                onMovePrev = { moveModule(mod, -1) },
+                                onMoveNext = { moveModule(mod, 1) },
+                                onStepTemp = { delta ->
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    homeTemp = (homeTemp + delta).coerceIn(18, 32)
+                                    tempStepSeq++
                                 },
-                                onDragDelta = { delta ->
-                                    dragModDelta += delta
-                                    val srcBounds = moduleBounds[HomeModule.Quick] ?: return@ModuleDragWrapper
-                                    val center = srcBounds.center + dragModDelta
-                                    val target = moduleBounds.entries.firstOrNull { (k, rect) ->
-                                        k != HomeModule.Quick && rect.contains(center)
-                                    }?.key ?: return@ModuleDragWrapper
-                                    val list = currentModules.toMutableList()
-                                    val fromIdx = list.indexOf(HomeModule.Quick)
-                                    val toIdx = list.indexOf(target)
-                                    if (fromIdx in list.indices && toIdx in list.indices && fromIdx != toIdx) {
-                                        val item = list.removeAt(fromIdx)
-                                        list.add(toIdx, item)
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        onReorderModules(list)
+                                onToggleAc = { tapQuick(WidgetButton.AirToggle) },
+                                onToggleSentry = { target ->
+                                    val args = mapOf(
+                                        "sts" to if (target) "1" else "0",
+                                        "lv" to shown.sentryLv.toString(),
+                                    )
+                                    fire(QuickKey.Sentry, ControlRequest(ControlCmd.SetSentryMode, args)) {
+                                        onSentry(target)
                                     }
                                 },
-                                onEndDrag = {
-                                    draggingMod = null
-                                    dragModDelta = Offset.Zero
-                                },
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                QuickModuleCard(
-                                    v = shown,
-                                    slots = appearance.quickButtons,
-                                    busy = pending?.first,
-                                    popKey = popKey,
-                                    popToken = popToken,
-                                    reorderMode = reorderMode,
-                                    canMovePrev = idx > 0,
-                                    canMoveNext = idx in 0 until appearance.homeModules.lastIndex,
-                                    onMovePrev = { moveModule(HomeModule.Quick, -1) },
-                                    onMoveNext = { moveModule(HomeModule.Quick, 1) },
-                                    onTapQuick = ::tapQuick,
-                                    onReorderQuick = onReorderQuick,
-                                    onEditQuick = onEditQuick,
-                                )
-                            }
-                        }
-                        is BentoRowSpec.PairRow -> {
-                            Row(
-                                Modifier
-                                    .fillMaxWidth()
-                                    .height(IntrinsicSize.Max),
-                                horizontalArrangement = Arrangement.spacedBy(d.cardGap),
-                            ) {
-                                row.items.forEach { mod ->
-                                    val idx = appearance.homeModules.indexOf(mod)
-                                    val isDragging = draggingMod == mod
-                                    ModuleDragWrapper(
-                                        mod = mod,
-                                        isDragging = isDragging,
-                                        dragDelta = if (isDragging) dragModDelta else Offset.Zero,
-                                        boundsMap = moduleBounds,
-                                        currentModules = currentModules,
-                                        onStartDrag = {
-                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                            reorderMode = true
-                                            draggingMod = mod
-                                            dragModDelta = Offset.Zero
-                                        },
-                                        onDragDelta = { delta ->
-                                            dragModDelta += delta
-                                            val srcBounds = moduleBounds[mod] ?: return@ModuleDragWrapper
-                                            val center = srcBounds.center + dragModDelta
-                                            val target = moduleBounds.entries.firstOrNull { (k, rect) ->
-                                                k != mod && rect.contains(center)
-                                            }?.key ?: return@ModuleDragWrapper
-                                            val list = currentModules.toMutableList()
-                                            val fromIdx = list.indexOf(mod)
-                                            val toIdx = list.indexOf(target)
-                                            if (fromIdx in list.indices && toIdx in list.indices && fromIdx != toIdx) {
-                                                val item = list.removeAt(fromIdx)
-                                                list.add(toIdx, item)
-                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                onReorderModules(list)
-                                            }
-                                        },
-                                        onEndDrag = {
-                                            draggingMod = null
-                                            dragModDelta = Offset.Zero
-                                        },
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .fillMaxHeight(),
-                                    ) {
-                                        BentoModuleCard(
-                                            mod = mod,
-                                            v = shown,
-                                            bleRke = bleRke,
-                                            homeTemp = homeTemp,
-                                            sentryBusy = pending?.first == QuickKey.Sentry,
-                                            reorderMode = reorderMode,
-                                            canMovePrev = idx > 0,
-                                            canMoveNext = idx in 0 until appearance.homeModules.lastIndex,
-                                            onMovePrev = { moveModule(mod, -1) },
-                                            onMoveNext = { moveModule(mod, 1) },
-                                            onStepTemp = { delta ->
-                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                homeTemp = (homeTemp + delta).coerceIn(18, 32)
-                                                tempStepSeq++
-                                            },
-                                            onToggleAc = { tapQuick(WidgetButton.AirToggle) },
-                                            onToggleSentry = { target ->
-                                                val args = mapOf(
-                                                    "sts" to if (target) "1" else "0",
-                                                    "lv" to shown.sentryLv.toString(),
-                                                )
-                                                fire(QuickKey.Sentry, ControlRequest(ControlCmd.SetSentryMode, args)) {
-                                                    onSentry(target)
-                                                }
-                                            },
-                                            onClick = {
-                                                if (!reorderMode) {
-                                                    when (mod) {
-                                                        HomeModule.Climate -> onClimate()
-                                                        HomeModule.Energy -> onEnergy()
-                                                        HomeModule.Guard -> onGuard()
-                                                        HomeModule.Control -> onAll()
-                                                        HomeModule.Location -> onNav()
-                                                        HomeModule.Health -> onHealth()
-                                                        HomeModule.Quick -> Unit
-                                                    }
-                                                }
-                                            },
-                                        )
+                                onClick = {
+                                    if (!reorderMode) {
+                                        when (mod) {
+                                            HomeModule.Climate -> onClimate()
+                                            HomeModule.Energy -> onEnergy()
+                                            HomeModule.Guard -> onGuard()
+                                            HomeModule.Control -> onAll()
+                                            HomeModule.Location -> onNav()
+                                            HomeModule.Health -> onHealth()
+                                            HomeModule.Quick -> Unit
+                                        }
                                     }
-                                }
-                            }
+                                },
+                            )
                         }
                     }
                 }
@@ -561,49 +481,304 @@ fun HomeScreen(
     }
 }
 
+/**
+ * 支持平滑 2D 弹簧位移动画与落位预览槽的 Bento 模块网格：
+ * 固定以 [HomeModule.entries] 顺序驻留组合树，调序时不重建节点、不打断拖拽手势。
+ */
 @Composable
-private fun ModuleDragWrapper(
-    mod: HomeModule,
-    isDragging: Boolean,
-    dragDelta: Offset,
-    boundsMap: MutableMap<HomeModule, Rect>,
-    currentModules: List<HomeModule>,
-    onStartDrag: () -> Unit,
-    onDragDelta: (Offset) -> Unit,
-    onEndDrag: () -> Unit,
-    modifier: Modifier = Modifier,
-    content: @Composable () -> Unit,
+private fun BentoModulesGrid(
+    modules: List<HomeModule>,
+    gap: Dp,
+    reorderMode: Boolean,
+    onEnterReorderMode: () -> Unit,
+    onReorderModules: (List<HomeModule>) -> Unit,
+    itemContent: @Composable (mod: HomeModule, isDragging: Boolean, idx: Int) -> Unit,
 ) {
     val c = ZoomTheme.colors
-    val shape = RoundedCornerShape(ZoomTheme.dimens.rCard)
-    Box(
-        modifier
-            .zIndex(if (isDragging) 12f else 0f)
-            .onGloballyPositioned { coords -> boundsMap[mod] = coords.boundsInRoot() }
-            .graphicsLayer {
-                if (isDragging) {
-                    translationX = dragDelta.x
-                    translationY = dragDelta.y
-                    scaleX = 1.03f
-                    scaleY = 1.03f
-                }
-            }
-            .pointerInput(mod, currentModules) {
-                detectDragGesturesAfterLongPress(
-                    onDragStart = { onStartDrag() },
-                    onDrag = { change, dragAmount ->
-                        change.consume()
-                        onDragDelta(dragAmount)
-                    },
-                    onDragEnd = onEndDrag,
-                    onDragCancel = onEndDrag,
+    val d = ZoomTheme.dimens
+    val density = LocalDensity.current
+    val haptic = LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
+    val cardShape = RoundedCornerShape(d.rCard)
+
+    val stableModules = remember { HomeModule.entries.toList() }
+    val targetRects = remember { mutableStateMapOf<HomeModule, Rect>() }
+    val posAnims = remember {
+        HomeModule.entries.associateWith { Animatable(Offset.Zero, Offset.VectorConverter) }
+    }
+    val initialized = remember { mutableStateMapOf<HomeModule, Boolean>() }
+    val ghostPos = remember { Animatable(Offset.Zero, Offset.VectorConverter) }
+
+    var draggingMod by remember { mutableStateOf<HomeModule?>(null) }
+    var dragVisualPos by remember { mutableStateOf(Offset.Zero) }
+    var lastSwapMs by remember { mutableLongStateOf(0L) }
+
+    val latestModules by rememberUpdatedState(modules)
+    val latestReorderMode by rememberUpdatedState(reorderMode)
+    val latestEnterReorder by rememberUpdatedState(onEnterReorderMode)
+    val latestOnReorder by rememberUpdatedState(onReorderModules)
+
+    // 目标矩形变更时，为所有非拖拽模块播放柔和的 2D 弹簧位移动画
+    stableModules.forEach { mod ->
+        val dest = targetRects[mod]?.topLeft
+        LaunchedEffect(dest) {
+            val target = dest ?: return@LaunchedEffect
+            if (initialized[mod] != true) {
+                posAnims.getValue(mod).snapTo(target)
+                initialized[mod] = true
+            } else if (draggingMod != mod) {
+                posAnims.getValue(mod).animateTo(
+                    target,
+                    spring(dampingRatio = 0.76f, stiffness = 210f),
                 )
             }
-            .then(
-                if (isDragging) Modifier.border(1.5.dp, c.ink, shape) else Modifier,
-            ),
+        }
+    }
+
+    // 落位虚影框随目标槽位平滑移动
+    val activeDragMod = draggingMod
+    val ghostDest = activeDragMod?.let { targetRects[it]?.topLeft }
+    LaunchedEffect(activeDragMod, ghostDest) {
+        val target = ghostDest ?: return@LaunchedEffect
+        ghostPos.animateTo(
+            target,
+            spring(dampingRatio = 0.78f, stiffness = 240f),
+        )
+    }
+
+    val scales = stableModules.associateWith { mod ->
+        animateFloatAsState(
+            targetValue = if (draggingMod == mod) 1.045f else 1f,
+            animationSpec = spring(dampingRatio = 0.72f, stiffness = 300f),
+            label = "modScale_${mod.key}",
+        ).value
+    }
+    val elevationsDp = stableModules.associateWith { mod ->
+        animateFloatAsState(
+            targetValue = if (draggingMod == mod) 14f else 0f,
+            animationSpec = tween(180),
+            label = "modElev_${mod.key}",
+        ).value
+    }
+    val alphas = stableModules.associateWith { mod ->
+        animateFloatAsState(
+            targetValue = if (draggingMod != null && draggingMod != mod) 0.86f else 1f,
+            animationSpec = tween(180),
+            label = "modAlpha_${mod.key}",
+        ).value
+    }
+
+    val quickHeaderPx = with(density) { 48.dp.toPx() }
+    val minPairPx = with(density) { 120.dp.toPx().toInt() }
+
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .pointerInput(Unit) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    val startOffset = down.position
+                    val hit = targetRects.entries.firstOrNull { (_, r) -> r.contains(startOffset) }?.key
+                        ?: return@awaitEachGesture
+                    if (hit == HomeModule.Quick && !latestReorderMode) {
+                        val quickRect = targetRects[HomeModule.Quick]
+                        if (quickRect != null && startOffset.y - quickRect.top > quickHeaderPx) {
+                            return@awaitEachGesture
+                        }
+                    }
+
+                    val longPress = awaitLongPressOrCancellation(down.id) ?: return@awaitEachGesture
+                    val startRect = targetRects[hit] ?: return@awaitEachGesture
+
+                    draggingMod = hit
+                    dragVisualPos = startRect.topLeft
+                    lastSwapMs = SystemClock.uptimeMillis()
+                    scope.launch { ghostPos.snapTo(startRect.topLeft) }
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    latestEnterReorder()
+
+                    var activePointer = longPress.id
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        val change = event.changes.firstOrNull { it.id == activePointer }
+                            ?: event.changes.firstOrNull { it.pressed }
+                            ?: break
+                        activePointer = change.id
+                        if (change.changedToUpIgnoreConsumed() || !change.pressed) break
+
+                        val delta = change.positionChange()
+                        if (delta != Offset.Zero) {
+                            change.consume()
+                            dragVisualPos += delta
+                            val now = SystemClock.uptimeMillis()
+                            val curRect = targetRects[hit]
+                            if (now - lastSwapMs >= 240L && curRect != null) {
+                                val dragCenter = dragVisualPos + Offset(curRect.width / 2f, curRect.height / 2f)
+                                val target = targetRects.entries.firstOrNull { (k, rect) ->
+                                    if (k == hit) return@firstOrNull false
+                                    val padX = rect.width * 0.15f
+                                    val padY = rect.height * 0.15f
+                                    val inner = Rect(
+                                        left = rect.left + padX,
+                                        top = rect.top + padY,
+                                        right = rect.right - padX,
+                                        bottom = rect.bottom - padY,
+                                    )
+                                    inner.contains(dragCenter)
+                                }?.key
+                                if (target != null) {
+                                    val list = latestModules.toMutableList()
+                                    val fromIdx = list.indexOf(hit)
+                                    val toIdx = list.indexOf(target)
+                                    if (fromIdx in list.indices && toIdx in list.indices && fromIdx != toIdx) {
+                                        val moved = list.removeAt(fromIdx)
+                                        list.add(toIdx, moved)
+                                        lastSwapMs = now
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        latestOnReorder(list)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    val releasePos = dragVisualPos
+                    scope.launch {
+                        posAnims[hit]?.snapTo(releasePos)
+                        draggingMod = null
+                        val dest = targetRects[hit]?.topLeft ?: releasePos
+                        posAnims[hit]?.animateTo(
+                            dest,
+                            spring(dampingRatio = 0.78f, stiffness = 240f),
+                        )
+                    }
+                }
+            },
     ) {
-        content()
+        if (activeDragMod != null) {
+            val ghostRect = targetRects[activeDragMod]
+            if (ghostRect != null) {
+                Box(
+                    Modifier
+                        .zIndex(1f)
+                        .size(
+                            with(density) { ghostRect.width.toDp() },
+                            with(density) { ghostRect.height.toDp() },
+                        )
+                        .graphicsLayer {
+                            translationX = ghostPos.value.x
+                            translationY = ghostPos.value.y
+                        }
+                        .clip(cardShape)
+                        .background(c.accentSoft.copy(alpha = 0.25f))
+                        .border(1.5.dp, c.ink.copy(alpha = 0.45f), cardShape),
+                )
+            }
+        }
+
+        Layout(
+            content = {
+                stableModules.forEach { mod ->
+                    key(mod) {
+                        val isDrag = draggingMod == mod
+                        val idx = modules.indexOf(mod)
+                        Box(
+                            Modifier.then(
+                                if (isDrag) Modifier.border(1.5.dp, c.ink, cardShape) else Modifier,
+                            ),
+                        ) {
+                            itemContent(mod, isDrag, idx)
+                        }
+                    }
+                }
+            },
+            modifier = Modifier.fillMaxWidth().zIndex(2f),
+        ) { measurables, constraints ->
+            val totalW = constraints.maxWidth
+            val gapPx = gap.roundToPx()
+            val halfW = ((totalW - gapPx) / 2).coerceAtLeast(1)
+            val measurableByMod = stableModules.zip(measurables).toMap()
+
+            val rows = buildBentoRows(modules)
+            val placeables = mutableMapOf<HomeModule, androidx.compose.ui.layout.Placeable>()
+            val newRects = mutableMapOf<HomeModule, Rect>()
+
+            var y = 0
+            rows.forEachIndexed { rowIdx, row ->
+                if (rowIdx > 0) y += gapPx
+                when (row) {
+                    BentoRowSpec.FullQuick -> {
+                        val m = measurableByMod[HomeModule.Quick]
+                        if (m != null) {
+                            val p = m.measure(Constraints(minWidth = totalW, maxWidth = totalW, minHeight = 0, maxHeight = Constraints.Infinity))
+                            placeables[HomeModule.Quick] = p
+                            newRects[HomeModule.Quick] = Rect(0f, y.toFloat(), p.width.toFloat(), (y + p.height).toFloat())
+                            y += p.height
+                        }
+                    }
+                    is BentoRowSpec.PairRow -> {
+                        val ms = row.items.mapNotNull { mod -> measurableByMod[mod]?.let { mod to it } }
+                        if (ms.isNotEmpty()) {
+                            val intrinsicH = ms.maxOf { (_, m) ->
+                                runCatching { m.maxIntrinsicHeight(halfW) }.getOrDefault(0)
+                            }
+                            if (intrinsicH > 0) {
+                                val rowH = intrinsicH.coerceAtLeast(minPairPx)
+                                ms.forEachIndexed { colIdx, (mod, m) ->
+                                    val x = colIdx * (halfW + gapPx)
+                                    val p = m.measure(Constraints.fixed(halfW, rowH))
+                                    placeables[mod] = p
+                                    newRects[mod] = Rect(x.toFloat(), y.toFloat(), (x + halfW).toFloat(), (y + rowH).toFloat())
+                                }
+                                y += rowH
+                            } else {
+                                val raw = ms.map { (mod, m) ->
+                                    mod to m.measure(Constraints(minWidth = halfW, maxWidth = halfW, minHeight = minPairPx, maxHeight = Constraints.Infinity))
+                                }
+                                val rowH = raw.maxOf { it.second.height }.coerceAtLeast(minPairPx)
+                                raw.forEachIndexed { colIdx, (mod, p) ->
+                                    val x = colIdx * (halfW + gapPx)
+                                    placeables[mod] = p
+                                    newRects[mod] = Rect(x.toFloat(), y.toFloat(), (x + halfW).toFloat(), (y + rowH).toFloat())
+                                }
+                                y += rowH
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 仅在布局矩形实际变化时回写，避免重复触发重测
+            newRects.forEach { (mod, rect) ->
+                if (targetRects[mod] != rect) targetRects[mod] = rect
+            }
+
+            layout(totalW, y.coerceAtLeast(1)) {
+                stableModules.forEach { mod ->
+                    val p = placeables[mod] ?: return@forEach
+                    val rect = newRects[mod] ?: return@forEach
+                    val isDrag = draggingMod == mod
+                    val visual = when {
+                        isDrag -> dragVisualPos
+                        initialized[mod] == true -> posAnims.getValue(mod).value
+                        else -> rect.topLeft
+                    }
+                    val sc = scales[mod] ?: 1f
+                    val el = (elevationsDp[mod] ?: 0f) * density.density
+                    val al = alphas[mod] ?: 1f
+                    p.placeWithLayer(0, 0, zIndex = if (isDrag) 20f else 2f) {
+                        translationX = visual.x
+                        translationY = visual.y
+                        scaleX = sc
+                        scaleY = sc
+                        alpha = al
+                        shadowElevation = el
+                        shape = cardShape
+                        clip = false
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -1538,16 +1713,12 @@ private fun QuickModuleCard(
     onTapQuick: (WidgetButton) -> Unit,
     onReorderQuick: (List<WidgetButton>) -> Unit,
     onEditQuick: () -> Unit,
+    isModuleDragging: Boolean = false,
 ) {
     val c = ZoomTheme.colors
     val d = ZoomTheme.dimens
-    val haptic = LocalHapticFeedback.current
     val normalized = QuickButtons.normalize(slots)
     val len = normalized.size
-    val currentSlots by rememberUpdatedState(normalized)
-    val slotBounds = remember { mutableStateMapOf<WidgetButton, Rect>() }
-    var draggingBtn by remember { mutableStateOf<WidgetButton?>(null) }
-    var dragDelta by remember { mutableStateOf(Offset.Zero) }
 
     Column(
         Modifier
@@ -1559,7 +1730,10 @@ private fun QuickModuleCard(
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             BasicText("快捷控车", style = ZoomType.subhead.copy(color = c.text2, fontWeight = FontWeight.SemiBold))
             Spacer(Modifier.width(8.dp))
-            BasicText("长按可拖拽", style = ZoomType.caption.copy(color = c.text3))
+            BasicText(
+                if (isModuleDragging) "拖动模块换位中" else "长按可拖拽",
+                style = ZoomType.caption.copy(color = if (isModuleDragging) c.ink else c.text3),
+            )
             Spacer(Modifier.weight(1f))
             if (reorderMode) {
                 ReorderArrows(canMovePrev, canMoveNext, onMovePrev, onMoveNext)
@@ -1579,89 +1753,291 @@ private fun QuickModuleCard(
             }
         }
 
-        // 前两项（当总数是 2, 4, 5, 7, 8）展示为宽卡，其余排成紧凑三列网格
-        val rows = remember(normalized) {
-            val useTopWidePair = len == 2 || len == 4 || len == 5 || len == 7 || len == 8
-            val wideTailPair = len == 7
-            val out = mutableListOf<Pair<Boolean, List<WidgetButton>>>()
-            if (useTopWidePair) {
-                out.add(true to normalized.take(2))
-                val mid = if (wideTailPair) normalized.subList(2, 5) else normalized.drop(2)
-                mid.chunked(3).forEach { chunk -> out.add(false to chunk) }
-                if (wideTailPair) {
-                    out.add(true to normalized.takeLast(2))
-                }
-            } else {
-                normalized.chunked(3).forEach { chunk -> out.add(false to chunk) }
-            }
-            out
+        QuickButtonsGrid(
+            v = v,
+            slots = normalized,
+            busy = busy,
+            popKey = popKey,
+            popToken = popToken,
+            dragEnabled = !reorderMode,
+            onTapQuick = onTapQuick,
+            onReorderQuick = onReorderQuick,
+        )
+    }
+}
+
+private fun buildQuickRows(slots: List<WidgetButton>): List<Pair<Boolean, List<WidgetButton>>> {
+    val len = slots.size
+    val useTopWidePair = len == 2 || len == 4 || len == 5 || len == 7 || len == 8
+    val wideTailPair = len == 7
+    val out = mutableListOf<Pair<Boolean, List<WidgetButton>>>()
+    if (useTopWidePair) {
+        out.add(true to slots.take(2))
+        val mid = if (wideTailPair) slots.subList(2, 5) else slots.drop(2)
+        mid.chunked(3).forEach { chunk -> out.add(false to chunk) }
+        if (wideTailPair) {
+            out.add(true to slots.takeLast(2))
         }
+    } else {
+        slots.chunked(3).forEach { chunk -> out.add(false to chunk) }
+    }
+    return out
+}
 
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            rows.forEach { (isWideRow, rowBtns) ->
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    rowBtns.forEach { btn ->
-                        val qKey = btn.toQuickKey()
-                        val view = btn.toQuickView(v)
-                        val isBtnBusy = busy == qKey
-                        val isDragging = draggingBtn == btn
-                        val isLockedBtn = btn == WidgetButton.LockToggle
+@Composable
+private fun QuickButtonsGrid(
+    v: VehicleSnapshot,
+    slots: List<WidgetButton>,
+    busy: QuickKey?,
+    popKey: QuickKey?,
+    popToken: Int,
+    dragEnabled: Boolean,
+    onTapQuick: (WidgetButton) -> Unit,
+    onReorderQuick: (List<WidgetButton>) -> Unit,
+) {
+    val c = ZoomTheme.colors
+    val density = LocalDensity.current
+    val haptic = LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
+    val tileShape = RoundedCornerShape(ZoomTheme.dimens.rCtl)
 
-                        QuickTileButton(
-                            view = view,
-                            isWide = isWideRow,
-                            isLockActive = isLockedBtn && view.active,
-                            busy = isBtnBusy,
-                            pop = if (popKey == qKey) popToken else 0,
-                            isDragging = isDragging,
-                            dragDelta = if (isDragging) dragDelta else Offset.Zero,
-                            modifier = Modifier
-                                .weight(1f)
-                                .zIndex(if (isDragging) 10f else 0f)
-                                .onGloballyPositioned { coords -> slotBounds[btn] = coords.boundsInRoot() }
-                                .pointerInput(btn, currentSlots) {
-                                    detectDragGesturesAfterLongPress(
-                                        onDragStart = {
-                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                            draggingBtn = btn
-                                            dragDelta = Offset.Zero
-                                        },
-                                        onDrag = { change, amount ->
-                                            change.consume()
-                                            dragDelta += amount
-                                            val srcRect = slotBounds[btn] ?: return@detectDragGesturesAfterLongPress
-                                            val center = srcRect.center + dragDelta
-                                            val target = slotBounds.entries.firstOrNull { (k, rect) ->
-                                                k != btn && rect.contains(center)
-                                            }?.key ?: return@detectDragGesturesAfterLongPress
-                                            val list = currentSlots.toMutableList()
-                                            val from = list.indexOf(btn)
-                                            val to = list.indexOf(target)
-                                            if (from in list.indices && to in list.indices && from != to) {
-                                                val moved = list.removeAt(from)
-                                                list.add(to, moved)
-                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                onReorderQuick(list)
-                                            }
-                                        },
-                                        onDragEnd = {
-                                            draggingBtn = null
-                                            dragDelta = Offset.Zero
-                                        },
-                                        onDragCancel = {
-                                            draggingBtn = null
-                                            dragDelta = Offset.Zero
-                                        },
-                                    )
-                                },
-                            onClick = { onTapQuick(btn) },
+    val stableButtons = remember(slots.toSet()) { WidgetButton.entries.filter { it in slots } }
+    val targetRects = remember { mutableStateMapOf<WidgetButton, Rect>() }
+    val posAnims = remember {
+        WidgetButton.entries.associateWith { Animatable(Offset.Zero, Offset.VectorConverter) }
+    }
+    val initialized = remember { mutableStateMapOf<WidgetButton, Boolean>() }
+    val ghostPos = remember { Animatable(Offset.Zero, Offset.VectorConverter) }
+
+    var draggingBtn by remember { mutableStateOf<WidgetButton?>(null) }
+    var dragVisualPos by remember { mutableStateOf(Offset.Zero) }
+    var lastSwapMs by remember { mutableLongStateOf(0L) }
+
+    val latestSlots by rememberUpdatedState(slots)
+    val latestDragEnabled by rememberUpdatedState(dragEnabled)
+    val latestOnReorder by rememberUpdatedState(onReorderQuick)
+
+    stableButtons.forEach { btn ->
+        val dest = targetRects[btn]?.topLeft
+        LaunchedEffect(dest) {
+            val target = dest ?: return@LaunchedEffect
+            if (initialized[btn] != true) {
+                posAnims.getValue(btn).snapTo(target)
+                initialized[btn] = true
+            } else if (draggingBtn != btn) {
+                posAnims.getValue(btn).animateTo(
+                    target,
+                    spring(dampingRatio = 0.76f, stiffness = 230f),
+                )
+            }
+        }
+    }
+
+    val activeDragBtn = draggingBtn
+    val ghostDest = activeDragBtn?.let { targetRects[it]?.topLeft }
+    LaunchedEffect(activeDragBtn, ghostDest) {
+        val target = ghostDest ?: return@LaunchedEffect
+        ghostPos.animateTo(
+            target,
+            spring(dampingRatio = 0.78f, stiffness = 240f),
+        )
+    }
+
+    val scales = stableButtons.associateWith { btn ->
+        animateFloatAsState(
+            targetValue = if (draggingBtn == btn) 1.05f else 1f,
+            animationSpec = spring(dampingRatio = 0.72f, stiffness = 320f),
+            label = "qbtnScale_${btn.key}",
+        ).value
+    }
+    val elevationsDp = stableButtons.associateWith { btn ->
+        animateFloatAsState(
+            targetValue = if (draggingBtn == btn) 10f else 0f,
+            animationSpec = tween(160),
+            label = "qbtnElev_${btn.key}",
+        ).value
+    }
+
+    val wideSet = remember(slots) {
+        buildQuickRows(slots)
+            .filter { it.first }
+            .flatMap { it.second }
+            .toSet()
+    }
+    val gapPx = with(density) { 8.dp.roundToPx() }
+
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .pointerInput(Unit) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    if (!latestDragEnabled) return@awaitEachGesture
+                    val startOffset = down.position
+                    val hit = targetRects.entries.firstOrNull { (k, r) ->
+                        k in latestSlots && r.contains(startOffset)
+                    }?.key ?: return@awaitEachGesture
+
+                    val longPress = awaitLongPressOrCancellation(down.id) ?: return@awaitEachGesture
+                    val startRect = targetRects[hit] ?: return@awaitEachGesture
+
+                    draggingBtn = hit
+                    dragVisualPos = startRect.topLeft
+                    lastSwapMs = SystemClock.uptimeMillis()
+                    scope.launch { ghostPos.snapTo(startRect.topLeft) }
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+
+                    var activePointer = longPress.id
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        val change = event.changes.firstOrNull { it.id == activePointer }
+                            ?: event.changes.firstOrNull { it.pressed }
+                            ?: break
+                        activePointer = change.id
+                        if (change.changedToUpIgnoreConsumed() || !change.pressed) break
+
+                        val delta = change.positionChange()
+                        if (delta != Offset.Zero) {
+                            change.consume()
+                            dragVisualPos += delta
+                            val now = SystemClock.uptimeMillis()
+                            val curRect = targetRects[hit]
+                            if (now - lastSwapMs >= 220L && curRect != null) {
+                                val dragCenter = dragVisualPos + Offset(curRect.width / 2f, curRect.height / 2f)
+                                val target = targetRects.entries.firstOrNull { (k, rect) ->
+                                    if (k == hit || k !in latestSlots) return@firstOrNull false
+                                    val padX = rect.width * 0.15f
+                                    val padY = rect.height * 0.15f
+                                    Rect(
+                                        left = rect.left + padX,
+                                        top = rect.top + padY,
+                                        right = rect.right - padX,
+                                        bottom = rect.bottom - padY,
+                                    ).contains(dragCenter)
+                                }?.key
+                                if (target != null) {
+                                    val list = latestSlots.toMutableList()
+                                    val from = list.indexOf(hit)
+                                    val to = list.indexOf(target)
+                                    if (from in list.indices && to in list.indices && from != to) {
+                                        val moved = list.removeAt(from)
+                                        list.add(to, moved)
+                                        lastSwapMs = now
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        latestOnReorder(list)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    val releasePos = dragVisualPos
+                    scope.launch {
+                        posAnims[hit]?.snapTo(releasePos)
+                        draggingBtn = null
+                        val dest = targetRects[hit]?.topLeft ?: releasePos
+                        posAnims[hit]?.animateTo(
+                            dest,
+                            spring(dampingRatio = 0.78f, stiffness = 240f),
                         )
                     }
-                    if (!isWideRow && rowBtns.size < 3) {
-                        repeat(3 - rowBtns.size) { Spacer(Modifier.weight(1f)) }
+                }
+            },
+    ) {
+        if (activeDragBtn != null) {
+            val ghostRect = targetRects[activeDragBtn]
+            if (ghostRect != null) {
+                Box(
+                    Modifier
+                        .zIndex(1f)
+                        .size(
+                            with(density) { ghostRect.width.toDp() },
+                            with(density) { ghostRect.height.toDp() },
+                        )
+                        .graphicsLayer {
+                            translationX = ghostPos.value.x
+                            translationY = ghostPos.value.y
+                        }
+                        .clip(tileShape)
+                        .background(c.accentSoft.copy(alpha = 0.25f))
+                        .border(1.dp, c.ink.copy(alpha = 0.45f), tileShape),
+                )
+            }
+        }
+
+        Layout(
+            content = {
+                stableButtons.forEach { btn ->
+                    key(btn) {
+                        val qKey = btn.toQuickKey()
+                        val view = btn.toQuickView(v)
+                        QuickTileButton(
+                            view = view,
+                            isWide = btn in wideSet,
+                            isLockActive = btn == WidgetButton.LockToggle && view.active,
+                            busy = busy == qKey,
+                            pop = if (popKey == qKey) popToken else 0,
+                            isDragging = draggingBtn == btn,
+                            onClick = { if (draggingBtn == null) onTapQuick(btn) },
+                        )
+                    }
+                }
+            },
+            modifier = Modifier.fillMaxWidth().zIndex(2f),
+        ) { measurables, constraints ->
+            val totalW = constraints.maxWidth
+            val halfW = ((totalW - gapPx) / 2).coerceAtLeast(1)
+            val thirdW = ((totalW - gapPx * 2) / 3).coerceAtLeast(1)
+            val measurableByBtn = stableButtons.zip(measurables).toMap()
+
+            val rows = buildQuickRows(slots)
+            val placeables = mutableMapOf<WidgetButton, androidx.compose.ui.layout.Placeable>()
+            val newRects = mutableMapOf<WidgetButton, Rect>()
+
+            var y = 0
+            rows.forEachIndexed { rowIdx, (isWideRow, rowBtns) ->
+                if (rowIdx > 0) y += gapPx
+                val cellW = if (isWideRow) halfW else thirdW
+                val raw = rowBtns.mapNotNull { btn ->
+                    measurableByBtn[btn]?.let { m ->
+                        btn to m.measure(Constraints(minWidth = cellW, maxWidth = cellW, minHeight = 0, maxHeight = Constraints.Infinity))
+                    }
+                }
+                if (raw.isNotEmpty()) {
+                    val rowH = raw.maxOf { it.second.height }
+                    raw.forEachIndexed { colIdx, (btn, p) ->
+                        val x = colIdx * (cellW + gapPx)
+                        placeables[btn] = p
+                        newRects[btn] = Rect(x.toFloat(), y.toFloat(), (x + cellW).toFloat(), (y + rowH).toFloat())
+                    }
+                    y += rowH
+                }
+            }
+
+            newRects.forEach { (btn, rect) ->
+                if (targetRects[btn] != rect) targetRects[btn] = rect
+            }
+
+            layout(totalW, y.coerceAtLeast(1)) {
+                stableButtons.forEach { btn ->
+                    val p = placeables[btn] ?: return@forEach
+                    val rect = newRects[btn] ?: return@forEach
+                    val isDrag = draggingBtn == btn
+                    val visual = when {
+                        isDrag -> dragVisualPos
+                        initialized[btn] == true -> posAnims.getValue(btn).value
+                        else -> rect.topLeft
+                    }
+                    val sc = scales[btn] ?: 1f
+                    val el = (elevationsDp[btn] ?: 0f) * density.density
+                    p.placeWithLayer(0, 0, zIndex = if (isDrag) 18f else 2f) {
+                        translationX = visual.x
+                        translationY = visual.y
+                        scaleX = sc
+                        scaleY = sc
+                        shadowElevation = el
+                        shape = tileShape
+                        clip = false
                     }
                 }
             }
@@ -1677,7 +2053,6 @@ private fun QuickTileButton(
     busy: Boolean,
     pop: Int,
     isDragging: Boolean,
-    dragDelta: Offset,
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
@@ -1722,13 +2097,9 @@ private fun QuickTileButton(
     Box(
         modifier
             .graphicsLayer {
-                val s = if (isDragging) 1.04f else pressScale * popScale.value
+                val s = if (isDragging) 1f else pressScale * popScale.value
                 scaleX = s
                 scaleY = s
-                if (isDragging) {
-                    translationX = dragDelta.x
-                    translationY = dragDelta.y
-                }
             }
             .clip(shape)
             .background(bg)
