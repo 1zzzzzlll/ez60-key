@@ -112,6 +112,7 @@ jobs:
           retention-days: 90
 
       - name: Publish GitHub Release
+        if: steps.sign.outputs.signed == 'true' || github.event_name == 'workflow_dispatch'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.meta.outputs.tag }}
