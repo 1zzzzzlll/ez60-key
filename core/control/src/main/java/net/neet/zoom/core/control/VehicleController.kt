@@ -219,7 +219,10 @@ class VehicleController @Inject constructor(
 
     suspend fun downloadBleKey(): Outcome<String> = ble.downloadKey()
 
-    suspend fun probeBle() = ble.probeNearby()
+    suspend fun probeBle(urgent: Boolean = false, force: Boolean = false) =
+        ble.probeNearby(urgent = urgent, force = force)
+
+    fun setBleForeground(foreground: Boolean) = ble.setForeground(foreground)
 
     val bleKeyReady: StateFlow<Boolean> = ble.keyReady
     val bleKeyMac: StateFlow<String> = ble.keyMac

@@ -71,8 +71,37 @@ class BleKeyLink @Inject constructor(
     @Volatile
     private var lastCloseAt = 0L
 
-    fun connectedTo(address: String): Boolean =
-        _ready.value && mac.equals(address, ignoreCase = true)
+    fun connectedTo(address: String): Boolean = verifyConnectionAlive(address)
+
+    /** 核对内存态与系统底层 GATT 连接态是否一致，防止后台冻结漏掉断链回调导致假连接。 */
+    fun verifyConnectionAlive(address: String): Boolean {
+        if (!_ready.value || !mac.equals(address, ignoreCase = true)) return false
+        if (gatt == null || writeChar == null || session?.authed != true) {
+            close("stale-internal")
+            return false
+        }
+        val manager = runCatching {
+            context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
+        }.getOrNull()
+        val adapter = manager?.adapter
+        if (adapter == null || !runCatching { adapter.isEnabled }.getOrDefault(false)) {
+            close("bt-disabled")
+            return false
+        }
+        val device = runCatching { adapter.getRemoteDevice(address.uppercase()) }.getOrNull()
+        val osState = if (device != null) {
+            runCatching { manager.getConnectionState(device, BluetoothProfile.GATT) }
+                .getOrDefault(BluetoothProfile.STATE_DISCONNECTED)
+        } else {
+            BluetoothProfile.STATE_DISCONNECTED
+        }
+        if (osState != BluetoothProfile.STATE_CONNECTED) {
+            Diag.w(TAG, "gatt stale osState=$osState, closing")
+            close("os-disconnected")
+            return false
+        }
+        return true
+    }
 
     /** 建链 + 鉴权。返回成功表示安全通道已建立，可以下发 RKE。 */
     suspend fun connect(address: String, material: DkKeyMaterial): Result<Unit> {

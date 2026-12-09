@@ -42,6 +42,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.delay
+import net.neet.zoom.BuildConfig
 import net.neet.zoom.MainActivity
 import net.neet.zoom.core.model.AlertTarget
 import net.neet.zoom.core.model.ControlCmd
@@ -94,6 +95,7 @@ import net.neet.zoom.ui.settings.DiagViewModel
 import net.neet.zoom.ui.settings.SettingsScreen
 import net.neet.zoom.ui.trips.ReportScreen
 import net.neet.zoom.ui.trips.TripsScreen
+import net.neet.zoom.ui.update.AppUpdateDialog
 import net.neet.zoom.ui.widget.WidgetPickerDialog
 import net.neet.zoom.ui.util.MapNav
 
@@ -174,7 +176,7 @@ fun ZoomRoot(
         SideEffect {
             if (mainTab != null) lastMainTab = mainTab
         }
-        val overlayOpen = app.sheet != null || app.pinPending != null || widgetPicker
+        val overlayOpen = app.sheet != null || app.pinPending != null || widgetPicker || app.appUpdate.dialogOpen
         val onRootTab = route is Route.Main && route.tab == Tab.Car
         CompositionLocalProvider(LocalZoomOverlay provides overlays) {
         BackHandler(enabled = !overlayOpen && (nav.hasBack || (route is Route.Main && !onRootTab))) {
@@ -229,6 +231,15 @@ fun ZoomRoot(
                 }
             }
             val lifecycleOwner = LocalLifecycleOwner.current
+            DisposableEffect(lifecycleOwner) {
+                val observer = LifecycleEventObserver { _, event ->
+                    if (event == Lifecycle.Event.ON_START) {
+                        appVm.pokeAppUpdate()
+                    }
+                }
+                lifecycleOwner.lifecycle.addObserver(observer)
+                onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+            }
             DisposableEffect(lifecycleOwner, loggedIn) {
                 if (!loggedIn) return@DisposableEffect onDispose { }
                 val observer = LifecycleEventObserver { _, event ->
@@ -372,6 +383,8 @@ fun ZoomRoot(
                                     onWidget = { widgetPicker = true },
                                     onOta = { nav.go(Route.Ota) },
                                     onMemberDay = { nav.go(Route.MemberDay) },
+                                    updateTag = app.appUpdate.available?.tagName.orEmpty(),
+                                    onOpenUpdate = appVm::openAppUpdateDialog,
                                 )
                             }
                         }
@@ -441,6 +454,8 @@ fun ZoomRoot(
                                 diagHint = diagHint,
                                 onShareDiag = { diagVm.share(context) },
                                 onClearDiag = diagVm::clear,
+                                appUpdate = app.appUpdate,
+                                onCheckUpdate = appVm::openAppUpdateDialog,
                             )
                         }
                         Route.Notify -> NotifyScreen(
@@ -576,13 +591,16 @@ fun ZoomRoot(
             }
             app.pinPending?.let {
                 PinPad(
-                    app.pinTitle,
-                    app.pinSub,
-                    {
-                        appVm.confirmPin(it)
-                    },
-                    appVm::dismissPin,
+                    title = app.pinTitle,
+                    sub = app.pinSub,
+                    onConfirm = { appVm.confirmPin(it) },
+                    onDismiss = appVm::dismissPin,
                     onResend = if (app.authIsSms) appVm::resendSms else null,
+                    isSms = app.authIsSms,
+                    verifying = app.pinVerifying,
+                    errorText = app.pinError,
+                    resendCooldownSec = app.smsCooldownSec,
+                    resetKey = app.pinResetSeq,
                 )
             }
             if (widgetPicker) {
@@ -591,6 +609,16 @@ fun ZoomRoot(
                     features = app.features,
                     onSaveButtons = appVm::setWidgetButtons,
                     onDismiss = { widgetPicker = false },
+                )
+            }
+            if (app.appUpdate.dialogOpen && app.appUpdate.available != null) {
+                AppUpdateDialog(
+                    state = app.appUpdate,
+                    currentVersion = BuildConfig.VERSION_NAME,
+                    onConfirm = appVm::startOrInstallAppUpdate,
+                    onDismiss = appVm::dismissAppUpdateDialog,
+                    onCancelDownload = appVm::cancelAppUpdateDownload,
+                    onIgnore = appVm::ignoreCurrentAppUpdate,
                 )
             }
             ZoomOverlayLayer(overlays)

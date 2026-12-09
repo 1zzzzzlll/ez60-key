@@ -51,6 +51,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -239,26 +240,93 @@ fun PinPad(
     onConfirm: (String) -> Unit,
     onDismiss: () -> Unit,
     onResend: (() -> Unit)? = null,
+    isSms: Boolean = false,
+    verifying: Boolean = false,
+    errorText: String = "",
+    resendCooldownSec: Int = 0,
+    resetKey: Int = 0,
 ) {
     val c = ZoomTheme.colors
-    var pin by remember { mutableStateOf("") }
+    val clipboard = LocalClipboardManager.current
+    var pin by remember(resetKey, isSms) { mutableStateOf("") }
     ZoomBottomSheet(onDismiss = onDismiss) {
             BasicText(title, style = ZoomType.headline.copy(color = c.text))
             Spacer(Modifier.height(4.dp))
             BasicText(sub, style = ZoomType.subhead.copy(color = c.text2))
-            if (onResend != null) {
-                Spacer(Modifier.height(10.dp))
-                ZoomButton("重新发送验证码", onResend, Modifier.fillMaxWidth(), ZoomButtonStyle.Secondary)
+            if (errorText.isNotBlank()) {
+                Spacer(Modifier.height(6.dp))
+                BasicText(errorText, style = ZoomType.caption.copy(color = c.alert))
             }
-            Row(Modifier.fillMaxWidth().padding(vertical = 24.dp), horizontalArrangement = Arrangement.Center) {
-                repeat(6) { i ->
-                    Box(
-                        Modifier
-                            .padding(horizontal = 6.dp)
-                            .size(12.dp)
-                            .clip(CircleShape)
-                            .background(if (i < pin.length) c.live else c.card3),
+            if (isSms && onResend != null) {
+                Spacer(Modifier.height(10.dp))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ZoomButton(
+                        text = "粘贴验证码",
+                        onClick = {
+                            val clip = clipboard.getText()?.text.orEmpty()
+                            val code = Regex("\\d{6}").find(clip)?.value
+                            if (code != null && !verifying) {
+                                pin = code
+                                onConfirm(code)
+                            }
+                        },
+                        modifier = Modifier.weight(1f),
+                        style = ZoomButtonStyle.Secondary,
+                        small = true,
+                        enabled = !verifying,
                     )
+                    ZoomButton(
+                        text = if (resendCooldownSec > 0) "重发 (${resendCooldownSec}s)" else "重新发送",
+                        onClick = onResend,
+                        modifier = Modifier.weight(1f),
+                        style = ZoomButtonStyle.Secondary,
+                        small = true,
+                        enabled = resendCooldownSec <= 0 && !verifying,
+                    )
+                }
+            } else if (onResend != null) {
+                Spacer(Modifier.height(10.dp))
+                ZoomButton(
+                    text = if (resendCooldownSec > 0) "重新发送 (${resendCooldownSec}s)" else "重新发送验证码",
+                    onClick = onResend,
+                    modifier = Modifier.fillMaxWidth(),
+                    style = ZoomButtonStyle.Secondary,
+                    enabled = resendCooldownSec <= 0 && !verifying,
+                )
+            }
+            if (isSms) {
+                Row(
+                    Modifier.fillMaxWidth().padding(vertical = 20.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    repeat(6) { i ->
+                        val ch = pin.getOrNull(i)?.toString().orEmpty()
+                        val borderColor = if (i == pin.length && !verifying) c.accentRim else c.line
+                        val boxShape = RoundedCornerShape(ZoomTheme.dimens.rCtl)
+                        Box(
+                            Modifier
+                                .weight(1f)
+                                .height(46.dp)
+                                .clip(boxShape)
+                                .background(c.well)
+                                .border(1.dp, borderColor, boxShape),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            BasicText(ch, style = ZoomType.title2.num().copy(color = c.text))
+                        }
+                    }
+                }
+            } else {
+                Row(Modifier.fillMaxWidth().padding(vertical = 24.dp), horizontalArrangement = Arrangement.Center) {
+                    repeat(6) { i ->
+                        Box(
+                            Modifier
+                                .padding(horizontal = 6.dp)
+                                .size(12.dp)
+                                .clip(CircleShape)
+                                .background(if (i < pin.length) c.live else c.card3),
+                        )
+                    }
                 }
             }
             val keys = listOf("1", "2", "3", "4", "5", "6", "7", "8", "9", "", "0", "⌫")
@@ -271,7 +339,7 @@ fun PinPad(
                                 .height(54.dp)
                                 .clip(RoundedCornerShape(ZoomTheme.dimens.rMd))
                                 .background(if (k.isEmpty()) Color.Transparent else c.card2)
-                                .clickable(enabled = k.isNotEmpty()) {
+                                .clickable(enabled = k.isNotEmpty() && !verifying) {
                                     if (k == "⌫") pin = pin.dropLast(1)
                                     else if (pin.length < 6) {
                                         pin += k

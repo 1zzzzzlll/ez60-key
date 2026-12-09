@@ -59,6 +59,8 @@ fun MeScreen(
     onOta: () -> Unit = {},
     onMemberDay: () -> Unit = {},
     onPaint: () -> Unit = {},
+    updateTag: String = "",
+    onOpenUpdate: () -> Unit = {},
 ) {
     val c = ZoomTheme.colors
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
@@ -129,6 +131,18 @@ fun MeScreen(
                 ZoomListRow("驾驶指南", "用车手册，备查", ZoomIcons.Book, onClick = onManuals)
                 ZoomListRow("提醒", "规则与历史", ZoomIcons.Bell, onClick = onNotify)
                 ZoomListRow("桌面小组件", "电量 · 油电续航 · 自定义按钮", ZoomIcons.Grid, onClick = onWidget)
+                if (updateTag.isNotBlank()) {
+                    ZoomListRow(
+                        title = "应用更新",
+                        subtitle = "发现新版本 $updateTag · 点击查看更新内容并升级",
+                        icon = ZoomIcons.Ota,
+                        trailing = {
+                            ZoomPill("新版本", PillKind.Accent)
+                            Spacer(Modifier.width(6.dp))
+                        },
+                        onClick = onOpenUpdate,
+                    )
+                }
                 ZoomListRow("设置", "外观 · 车漆", ZoomIcons.Gear, onClick = onSettings)
             }
         }

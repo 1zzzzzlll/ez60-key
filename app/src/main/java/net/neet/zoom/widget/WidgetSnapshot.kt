@@ -5,6 +5,7 @@ import net.neet.zoom.core.model.ControlCmd
 import net.neet.zoom.core.model.ControlRequest
 import net.neet.zoom.core.model.VehicleSnapshot
 import net.neet.zoom.core.model.WidgetVehicleState
+import net.neet.zoom.core.model.resolvedAirTemp
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -163,6 +164,7 @@ object WidgetSnapshot {
         return remote.copy(
             locked = cur.locked,
             airOn = cur.airOn,
+            airTemp = cur.airTemp.ifBlank { remote.airTemp },
             windowsOpen = cur.windowsOpen,
             trunkOpen = cur.trunkOpen,
             sunroofOpen = cur.sunroofOpen,
@@ -241,7 +243,7 @@ fun VehicleSnapshot.toWidgetData(
     locked = doorsLocked,
     charging = charging,
     airOn = airOn,
-    airTemp = airTempText,
+    airTemp = resolvedAirTemp().toString(),
     windowsOpen = windowsOpen,
     trunkOpen = trunkOpen,
     sunroofOpen = sunroofOpen,

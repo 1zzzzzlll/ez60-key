@@ -106,7 +106,7 @@ fun VehicleSnapshot.openAirArgs(extra: Map<String, String> = emptyMap()): Map<St
         return mapOf("frontDefrostStatus" to extra.getValue("frontDefrostStatus"))
     }
     val (temp, supplement) = splitAirTemperature(
-        extra["temperature"] ?: airConditioningSetTemperature,
+        extra["temperature"]?.takeIf { it.isNotBlank() } ?: resolvedAirTemp().toString(),
     )
     val out = extra.toMutableMap()
     out["temperature"] = temp
@@ -167,7 +167,7 @@ fun VehicleSnapshot.resolvedAirTemp(): Int {
         when {
             set != null && set < 32 -> set
             cabin != null -> cabin
-            else -> set ?: 24
+            else -> 24
         }
     }
 }
@@ -229,11 +229,11 @@ fun VehicleSnapshot.applyControl(request: ControlRequest): VehicleSnapshot {
                     },
                 )
             }
-            val shown = p["temperature"]?.takeIf { it.isNotBlank() } ?: airConditioningSetTemperature
+            val shown = p["temperature"]?.takeIf { it.isNotBlank() } ?: resolvedAirTemp().toString()
             copy(
                 airStatus = 1,
                 airNestedStatus = 1,
-                airConditioningSetTemperature = shown.ifBlank { airConditioningSetTemperature },
+                airConditioningSetTemperature = shown,
             )
         }
         ControlCmd.CloseAir -> copy(

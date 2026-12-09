@@ -15,8 +15,8 @@ android {
         applicationId = "net.neet.zoom"
         minSdk = 26
         targetSdk = 36
-        versionCode = 63
-        versionName = "0.2.3"
+        versionCode = 64
+        versionName = "0.2.4"
     }
     /**
      * 发布签名凭据放在 `keystore.properties`，私钥在仓库外面，两个都不进 git。
@@ -101,4 +101,5 @@ dependencies {
     implementation(libs.androidx.hilt.navigation.compose)
     implementation(libs.androidx.webkit)
     implementation(libs.androidx.work.runtime.ktx)
+    implementation(libs.okhttp)
 }

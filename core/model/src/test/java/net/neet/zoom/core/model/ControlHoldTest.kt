@@ -160,4 +160,54 @@ class ControlHoldTest {
         assertEquals(remote, m.vehicle.copy(chargeTasksSynced = remote.chargeTasksSynced))
         assertNull(m.hold)
     }
+
+    @Test
+    fun `开空调钉住目标温度，云端未跟上或先报32度占位值时不回闪，跟上后放手`() {
+        val off32 = locked.copy(airStatus = 0, airConditioningSetTemperature = "32", vehicleTemperature = "24.0")
+        val hold = pinned(off32, ControlCmd.OpenAir, mapOf("temperature" to "24"))
+        assertTrue(hold.air?.on == true)
+        assertEquals("24", hold.air?.temp)
+
+        val stillOff = mergeHeld(off32, off32, hold, t0 + 2_000)
+        assertTrue(stillOff.vehicle.airOn)
+        assertEquals(24, stillOff.vehicle.resolvedAirTemp())
+
+        val onWithStale32 = mergeHeld(
+            off32,
+            off32.copy(airStatus = 1, airConditioningSetTemperature = "32"),
+            stillOff.hold,
+            t0 + 8_000,
+        )
+        assertTrue(onWithStale32.vehicle.airOn)
+        assertEquals(24, onWithStale32.vehicle.resolvedAirTemp())
+
+        val caught = mergeHeld(
+            off32,
+            off32.copy(airStatus = 1, airConditioningSetTemperature = "24.0"),
+            onWithStale32.hold,
+            t0 + 12_000,
+        )
+        assertTrue(caught.vehicle.airOn)
+        assertEquals(24, caught.vehicle.resolvedAirTemp())
+        assertNull(caught.hold)
+    }
+
+    @Test
+    fun `关空调钉住关闭态，云端跟上后放手`() {
+        val on24 = locked.copy(airStatus = 1, frontReqWindLevel = 3, airConditioningSetTemperature = "24.0")
+        val hold = pinned(on24, ControlCmd.CloseAir)
+        assertTrue(hold.air?.on == false)
+
+        val stillOn = mergeHeld(on24, on24, hold, t0 + 3_000)
+        assertFalse(stillOn.vehicle.airOn)
+
+        val caught = mergeHeld(
+            on24,
+            on24.copy(airStatus = 0, frontReqWindLevel = 0),
+            stillOn.hold,
+            t0 + 9_000,
+        )
+        assertFalse(caught.vehicle.airOn)
+        assertNull(caught.hold)
+    }
 }

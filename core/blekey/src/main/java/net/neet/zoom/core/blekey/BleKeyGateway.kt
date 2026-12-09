@@ -1,12 +1,17 @@
 package net.neet.zoom.core.blekey
 
 import android.annotation.SuppressLint
+import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothManager
 import android.bluetooth.le.ScanCallback
 import android.bluetooth.le.ScanFilter
 import android.bluetooth.le.ScanResult
 import android.bluetooth.le.ScanSettings
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.os.SystemClock
 import android.provider.Settings
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.security.MessageDigest
@@ -55,10 +60,9 @@ interface BleKeyGateway {
     val keyReady: StateFlow<Boolean>
     val keyMac: StateFlow<String>
     /**
-     * 这条指令该不该先尝试蓝牙。有钥匙、有 RKE 码、额度还在、蓝牙没关即可。
-     * **不**要求此刻已经鉴权——走远再回来通道往往是 Idle/Nearby，人已经站在车边了，
-     * 还要等 20 秒 probe 才放行的话，点解锁会直接云端要 PIN。
-     * 真正连不上由 [sendRke] 失败再回落。
+     * 这条指令该不该先尝试蓝牙。有钥匙、有 RKE 码、额度还在、手机蓝牙开启，
+     * 且当前已发现或连上近车蓝牙（`Nearby` / `Connected`）时才先走蓝牙；
+     * 处于 `Idle` / `Scanning` / `Unavailable` 时直接走云端，避免远程控车还要先扫满超时再回落。
      */
     fun canHandle(cmd: ControlCmd): Boolean
     fun syncFromSession()
@@ -82,7 +86,8 @@ interface BleKeyGateway {
 
     suspend fun downloadKey(): Outcome<String>
     suspend fun connect(): Outcome<Unit>
-    suspend fun probeNearby()
+    fun setForeground(foreground: Boolean)
+    suspend fun probeNearby(urgent: Boolean = false, force: Boolean = false)
     fun disconnect()
     suspend fun sendRke(cmd: ControlCmd): Result<Unit>
 }
@@ -101,6 +106,35 @@ private val RKE_CODES: Map<String, Long> = mapOf(
     "startEngine" to 17105152L,
     "stopEngine" to 17105408L,
 )
+
+internal fun rkeCode(cmd: ControlCmd): Long? = cmd.ble?.let(RKE_CODES::get)
+
+internal fun shouldPreferBle(
+    cmd: ControlCmd,
+    keyReady: Boolean,
+    offlineLeft: Int,
+    bluetoothEnabled: Boolean,
+    state: BleLinkState,
+): Boolean = rkeCode(cmd) != null &&
+    keyReady &&
+    offlineLeft > 0 &&
+    bluetoothEnabled &&
+    state.nearCar
+
+internal fun scanThrottleDelayMs(
+    recentStartsMs: List<Long>,
+    nowMs: Long,
+    windowMs: Long = SCAN_WINDOW_MS,
+    maxScansInWindow: Int = MAX_SCANS_IN_WINDOW,
+): Long {
+    val active = recentStartsMs.filter { nowMs - it in 0 until windowMs }
+    if (active.size < maxScansInWindow) return 0L
+    val oldest = active.minOrNull() ?: return 0L
+    return (windowMs - (nowMs - oldest)).coerceAtLeast(0L)
+}
+
+internal const val SCAN_WINDOW_MS = 30_500L
+internal const val MAX_SCANS_IN_WINDOW = 4
 
 /**
  * 云端：register → get-share-record → download-share-key，落盘 MAC 和加密钥匙材料。
@@ -128,6 +162,14 @@ class AndroidBleKeyGateway @Inject constructor(
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val io = Mutex()
+    private val scanRateLock = Any()
+    private val recentScanStarts = ArrayDeque<Long>()
+
+    @Volatile
+    private var isForeground = true
+
+    @Volatile
+    private var cancelBgScan: (() -> Unit)? = null
 
     @Volatile
     private var lastAutoProbeAt = 0L
@@ -152,13 +194,37 @@ class AndroidBleKeyGateway @Inject constructor(
         }
         scope.launch {
             link.ready.collect { ready ->
-                if (!ready && _state.value == BleLinkState.Connected) {
-                    // 降到 Nearby 而不是 Idle：车还在附近，只是安全通道断了。
-                    _state.value = BleLinkState.Nearby
-                    // 别干等到下一轮 20s：人还在车边能秒回；人已走远则扫描失败落到 Idle。
+                if (ready && _keyMac.value.isNotBlank()) {
+                    _state.value = BleLinkState.Connected
+                } else if (!ready && _state.value == BleLinkState.Connected) {
+                    // 降到 Idle 而不是 Nearby：链路已断，避免未重扫前继续误判为近车，
+                    // 同时立即触发一次 reprobe，人还在车边能迅速重连。
+                    _state.value = BleLinkState.Idle
                     scheduleReprobe()
                 }
             }
+        }
+        val btReceiver = object : BroadcastReceiver() {
+            override fun onReceive(ctx: Context?, intent: Intent?) {
+                if (intent?.action != BluetoothAdapter.ACTION_STATE_CHANGED) return
+                when (intent.getIntExtra(BluetoothAdapter.EXTRA_STATE, BluetoothAdapter.ERROR)) {
+                    BluetoothAdapter.STATE_OFF, BluetoothAdapter.STATE_TURNING_OFF -> {
+                        Diag.i("ble", "bluetooth turned off -> disconnect")
+                        disconnect()
+                    }
+                    BluetoothAdapter.STATE_ON -> {
+                        Diag.i("ble", "bluetooth turned on -> probe")
+                        scope.launch {
+                            if (_keyMac.value.isNotBlank()) {
+                                probeNearby(urgent = isForeground, force = true)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        runCatching {
+            context.registerReceiver(btReceiver, IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED))
         }
     }
 
@@ -169,7 +235,7 @@ class AndroidBleKeyGateway @Inject constructor(
         scope.launch {
             delay(REPROBE_SETTLE_MS)
             if (!link.ready.value && _keyMac.value.isNotBlank()) {
-                probeNearby()
+                probeNearby(urgent = isForeground, force = true)
             }
         }
     }
@@ -254,24 +320,35 @@ class AndroidBleKeyGateway @Inject constructor(
             is Outcome.Err -> return d
         }
         return io.withLock {
-            ensureLinkedLocked(mac, urgent = true)?.let { Outcome.Err(it) } ?: Outcome.Ok(Unit)
+            ensureLinkedLocked(mac, urgent = true, scanTimeoutMs = SCAN_MANUAL_MS)?.let { Outcome.Err(it) }
+                ?: Outcome.Ok(Unit)
         }
     }
 
-    override suspend fun probeNearby() {
+    override fun setForeground(foreground: Boolean) {
+        isForeground = foreground
+        if (foreground) {
+            cancelBgScan?.invoke()
+        }
+    }
+
+    override suspend fun probeNearby(urgent: Boolean, force: Boolean) {
+        if (force && urgent) {
+            cancelBgScan?.invoke()
+        }
         io.withLock {
             val now = System.currentTimeMillis()
             val sinceLast = now - lastBackgroundProbeAt
-            if (sinceLast < PROBE_DEBOUNCE_MS) {
+            if (!force && sinceLast < PROBE_DEBOUNCE_MS) {
                 Diag.i("ble", "probe skip duplicate gap=${sinceLast}ms")
                 return@withLock
             }
             lastBackgroundProbeAt = now
-            probeLocked()
+            probeLocked(urgent = urgent || isForeground)
         }
     }
 
-    private suspend fun probeLocked() {
+    private suspend fun probeLocked(urgent: Boolean) {
         if (link.connectedTo(_keyMac.value)) {
             _state.value = BleLinkState.Connected
             return
@@ -285,7 +362,8 @@ class AndroidBleKeyGateway @Inject constructor(
                 }
             }
         }
-        if (scanForCar(mac, urgent = false) != null) return
+        val timeout = if (urgent) SCAN_FOREGROUND_MS else SCAN_BACKGROUND_MS
+        if (scanForCar(mac, urgent = urgent, timeoutMs = timeout) != null) return
         // 扫到了就顺手把安全通道建起来。之前只标 Nearby 就收手，
         // 所以上车了 zoom 也一直在走云端远控，车端根本没见过钥匙。
         handshake(mac)
@@ -303,7 +381,7 @@ class AndroidBleKeyGateway @Inject constructor(
             return "钥匙材料解密失败，请重新下载数字钥匙"
         }
         val result = link.connect(mac, material)
-        _state.value = if (result.isSuccess) BleLinkState.Connected else BleLinkState.Nearby
+        _state.value = if (result.isSuccess) BleLinkState.Connected else BleLinkState.Idle
         if (result.isSuccess) Diag.i("ble", "handshake ok")
         else Diag.w("ble", "handshake fail ${result.exceptionOrNull()?.message}")
         return if (result.isSuccess) null else friendlyMessage(
@@ -334,14 +412,23 @@ class AndroidBleKeyGateway @Inject constructor(
     }
 
     /**
-     * 通道选择看「能不能尝试」，长按降级仍看 [rkeReady]（必须已经鉴权）。
-     * 两处故意分开：走远再回来点解锁，通道该先扫再连，不能因为还没连上就改走云端要 PIN。
+     * 通道选择看当前是否具备近车蓝牙条件（已发现或已连接、有钥匙、蓝牙开启、额度充足）。
+     * 长按降级仍看 [rkeReady]（必须已经鉴权）。
      */
-    override fun canHandle(cmd: ControlCmd): Boolean =
-        rkeCode(cmd) != null &&
-            _keyReady.value &&
-            _offlineLeft.value > 0 &&
-            _state.value != BleLinkState.Unavailable
+    override fun canHandle(cmd: ControlCmd): Boolean = shouldPreferBle(
+        cmd = cmd,
+        keyReady = _keyReady.value,
+        offlineLeft = _offlineLeft.value,
+        bluetoothEnabled = isBluetoothEnabled(),
+        state = _state.value,
+    )
+
+    private fun isBluetoothEnabled(): Boolean = try {
+        val manager = context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
+        manager?.adapter?.isEnabled == true
+    } catch (_: SecurityException) {
+        false
+    }
 
     override fun syncFromSession() {
         remember(store.mac(sessions.current()?.carId.orEmpty()))
@@ -354,6 +441,10 @@ class AndroidBleKeyGateway @Inject constructor(
             return Result.failure(IllegalStateException("蓝牙钥匙超过离线使用次数，请将手机联网后再使用"))
         }
         return io.withLock {
+            if (!link.connectedTo(_keyMac.value) && !_state.value.nearCar) {
+                Diag.i("ble", "rke ${cmd.cloud} skip: state=${_state.value} not near car")
+                return@withLock Result.failure(IllegalStateException("当前不在近车蓝牙范围"))
+            }
             Diag.i("ble", "rke ${cmd.cloud} start state=${_state.value} ready=${link.ready.value}")
             val first = attemptRke(code)
             if (first.isSuccess) {
@@ -405,7 +496,7 @@ class AndroidBleKeyGateway @Inject constructor(
 
     private fun dropLink() {
         link.close()
-        if (_state.value == BleLinkState.Connected) _state.value = BleLinkState.Nearby
+        if (_state.value != BleLinkState.Unavailable) _state.value = BleLinkState.Idle
     }
 
     private fun worthReconnect(err: Throwable?): Boolean {
@@ -423,9 +514,13 @@ class AndroidBleKeyGateway @Inject constructor(
 
     /**
      * 已鉴权直接过。否则先扫描再握手。Nearby 也扫：刚掉线多半一下能扫到；
-     * 人其实已经走远时，8 秒扫不到就该回落，别对空地址 connectGatt 干等 20 秒。
+     * 人其实已经走远时，扫不到就尽快回落，别对空地址 connectGatt 干等 20 秒。
      */
-    private suspend fun ensureLinkedLocked(macHint: String, urgent: Boolean): String? {
+    private suspend fun ensureLinkedLocked(
+        macHint: String,
+        urgent: Boolean,
+        scanTimeoutMs: Long = if (urgent) SCAN_URGENT_MS else SCAN_BACKGROUND_MS,
+    ): String? {
         val mac = macHint.ifBlank {
             when (val d = downloadKey()) {
                 is Outcome.Ok -> d.value
@@ -436,12 +531,16 @@ class AndroidBleKeyGateway @Inject constructor(
             _state.value = BleLinkState.Connected
             return null
         }
-        scanForCar(mac, urgent)?.let { return it }
+        scanForCar(mac, urgent, scanTimeoutMs)?.let { return it }
         return handshake(mac)
     }
 
     /** 返回 null 表示已扫到并标成 Nearby，否则是失败原因。 */
-    private suspend fun scanForCar(mac: String, urgent: Boolean): String? {
+    private suspend fun scanForCar(
+        mac: String,
+        urgent: Boolean,
+        timeoutMs: Long = if (urgent) SCAN_URGENT_MS else SCAN_BACKGROUND_MS,
+    ): String? {
         val adapter = try {
             val manager = context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
             manager?.adapter
@@ -460,14 +559,14 @@ class AndroidBleKeyGateway @Inject constructor(
             return "没有蓝牙权限"
         }
         if (!enabled) {
-            if (_state.value != BleLinkState.Nearby) _state.value = BleLinkState.Idle
+            _state.value = BleLinkState.Idle
             return "蓝牙未开启"
         }
-        if (_state.value != BleLinkState.Nearby) _state.value = BleLinkState.Scanning
+        _state.value = BleLinkState.Scanning
         val found = scanMac(
             adapter.bluetoothLeScanner,
             mac,
-            timeoutMs = if (urgent) SCAN_URGENT_MS else SCAN_BACKGROUND_MS,
+            timeoutMs = timeoutMs,
             lowLatency = urgent,
         )
         if (!found) {
@@ -479,8 +578,6 @@ class AndroidBleKeyGateway @Inject constructor(
         Diag.i("ble", "scan ${if (urgent) "urgent" else "bg"} hit")
         return null
     }
-
-    private fun rkeCode(cmd: ControlCmd): Long? = cmd.ble?.let(RKE_CODES::get)
 
     private fun remember(mac: String) {
         _keyMac.value = mac
@@ -626,6 +723,21 @@ class AndroidBleKeyGateway @Inject constructor(
         lowLatency: Boolean = false,
     ): Boolean {
         if (scanner == null || !mac.contains(':')) return false
+        val waitMs = synchronized(scanRateLock) {
+            val nowElapsed = SystemClock.elapsedRealtime()
+            scanThrottleDelayMs(recentScanStarts.toList(), nowElapsed)
+        }
+        if (waitMs > 0L) {
+            Diag.i("ble", "scan rate throttle wait=${waitMs}ms")
+            delay(waitMs)
+        }
+        synchronized(scanRateLock) {
+            val nowElapsed = SystemClock.elapsedRealtime()
+            while (recentScanStarts.isNotEmpty() && nowElapsed - recentScanStarts.first() >= SCAN_WINDOW_MS) {
+                recentScanStarts.removeFirst()
+            }
+            recentScanStarts.addLast(nowElapsed)
+        }
         return withTimeoutOrNull(timeoutMs) {
             suspendCancellableCoroutine { cont ->
                 val cb = object : ScanCallback() {
@@ -640,6 +752,7 @@ class AndroidBleKeyGateway @Inject constructor(
                                     "connectable=${result.isConnectable} bond=${result.device.bondState} " +
                                     "advServices=[$advertised]",
                             )
+                            cancelBgScan = null
                             runCatching { scanner.stopScan(this) }
                             cont.resume(true)
                         }
@@ -650,7 +763,16 @@ class AndroidBleKeyGateway @Inject constructor(
                             "ble",
                             "scan failed mode=${if (lowLatency) "urgent" else "bg"} code=$errorCode",
                         )
+                        cancelBgScan = null
                         if (cont.isActive) cont.resume(false)
+                    }
+                }
+                if (!lowLatency) {
+                    cancelBgScan = {
+                        if (cont.isActive) {
+                            runCatching { scanner.stopScan(cb) }
+                            cont.resume(false)
+                        }
                     }
                 }
                 val filter = ScanFilter.Builder().setDeviceAddress(mac.uppercase()).build()
@@ -671,16 +793,22 @@ class AndroidBleKeyGateway @Inject constructor(
                             "scan start failed mode=${if (lowLatency) "urgent" else "bg"} " +
                                 "${it.javaClass.simpleName}:${it.message.orEmpty()}",
                         )
+                        cancelBgScan = null
                         if (cont.isActive) cont.resume(false)
                     }
-                cont.invokeOnCancellation { runCatching { scanner.stopScan(cb) } }
+                cont.invokeOnCancellation {
+                    cancelBgScan = null
+                    runCatching { scanner.stopScan(cb) }
+                }
             }
-        } ?: false
+        } ?: false.also { cancelBgScan = null }
     }
 
     private companion object {
-        const val SCAN_BACKGROUND_MS = 8_000L
-        const val SCAN_URGENT_MS = 8_000L
+        const val SCAN_BACKGROUND_MS = 6_000L
+        const val SCAN_FOREGROUND_MS = 3_500L
+        const val SCAN_URGENT_MS = 2_500L
+        const val SCAN_MANUAL_MS = 6_000L
         const val REPROBE_GAP_MS = 3_000L
         const val REPROBE_SETTLE_MS = 400L
         const val PROBE_DEBOUNCE_MS = 1_500L

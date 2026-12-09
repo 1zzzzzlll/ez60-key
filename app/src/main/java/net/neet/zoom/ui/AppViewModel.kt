@@ -7,6 +7,7 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -14,6 +15,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+import net.neet.zoom.BuildConfig
 import net.neet.zoom.core.auth.AuthRepository
 import net.neet.zoom.core.auth.MemberDayRepository
 import net.neet.zoom.core.auth.PointsRepository
@@ -29,6 +32,7 @@ import net.neet.zoom.core.control.CloudControlImpl
 import net.neet.zoom.core.control.VehicleController
 import net.neet.zoom.core.model.AlertItem
 import net.neet.zoom.core.model.AlertRule
+import net.neet.zoom.core.model.AppUpdateUiState
 import net.neet.zoom.core.model.Appearance
 import net.neet.zoom.core.model.CarFeatures
 import net.neet.zoom.core.model.ChargePlan
@@ -53,11 +57,14 @@ import net.neet.zoom.core.model.Trip
 import net.neet.zoom.core.model.VehicleSnapshot
 import net.neet.zoom.core.model.WidgetButton
 import net.neet.zoom.core.model.batteryHeatArgs
+import net.neet.zoom.core.model.isNewerAppVersion
 import net.neet.zoom.core.model.openAirArgs
 import net.neet.zoom.core.model.reserveChargeArgs
 import net.neet.zoom.data.AlertStore
 import net.neet.zoom.data.AppShortcuts
+import net.neet.zoom.data.AppUpdater
 import net.neet.zoom.data.AppearanceStore
+import net.neet.zoom.data.InstallResult
 import net.neet.zoom.data.MemberDayNotifier
 import net.neet.zoom.data.SceneStore
 import net.neet.zoom.data.SettingsMirror
@@ -92,6 +99,10 @@ data class AppUiState(
     val pinSub: String = "",
     val authIsSms: Boolean = false,
     val smsType: String = "0",
+    val pinVerifying: Boolean = false,
+    val pinError: String = "",
+    val pinResetSeq: Int = 0,
+    val smsCooldownSec: Int = 0,
     val sheet: SheetContent? = null,
     val refreshing: Boolean = false,
     val sceneRun: SceneRun? = null,
@@ -111,6 +122,7 @@ data class AppUiState(
     val switchingVin: String = "",
     /** 当前车辆的本地自定义昵称（按 VIN 独立保存）；为空时退回「我的爱车」。 */
     val carNickname: String = "",
+    val appUpdate: AppUpdateUiState = AppUpdateUiState(),
 )
 
 sealed interface SheetContent {
@@ -135,6 +147,7 @@ class AppViewModel @Inject constructor(
     private val sceneStore: SceneStore,
     private val tripStore: TripStore,
     private val toaster: Toaster,
+    private val appUpdater: AppUpdater,
     // 只为了让它在启动时被构造：卸载重装后会自动把用户设置补回来。
     @Suppress("unused") private val settingsMirror: SettingsMirror,
     @ApplicationContext private val appContext: Context,
@@ -158,6 +171,14 @@ class AppViewModel @Inject constructor(
     private var poll: Job? = null
     private var memberDayJob: Job? = null
     private var bleJob: Job? = null
+    private var updateCheckJob: Job? = null
+    private var updateDownloadJob: Job? = null
+    private var lastAutoUpdateAttemptAt = 0L
+    private var bleForeground = true
+    private val bleWake = Channel<Unit>(Channel.CONFLATED)
+    private var activeSessionKey = ""
+    private var lastRiskSmsSentAt = 0L
+    private var smsCooldownJob: Job? = null
     private var toastSeq = 0L
     private var sampledApis = false
     private val sync = VehicleSync(
@@ -178,9 +199,15 @@ class AppViewModel @Inject constructor(
                 }
                 controller.syncBleKey()
                 if (session != null) {
-                    // 切换车辆时由 switchVehicle 清理旧连接和状态后统一重启轮询，避免竞态把新拉到的数据冲掉。
-                    if (!switching) startPoll()
+                    val key = "${session.token}|${session.carId}|${session.vin}"
+                    // 切换车辆时由 switchVehicle 清理旧连接和状态后统一重启轮询，避免竞态把新拉到的数据冲掉；
+                    // 资料补齐（昵称/头像）写入不改 token/carId/vin，避免重进 startPoll 并发打断进行中的请求。
+                    if (!switching && (key != activeSessionKey || poll?.isActive != true)) {
+                        activeSessionKey = key
+                        startPoll()
+                    }
                 } else {
+                    activeSessionKey = ""
                     poll?.cancel()
                     stopDigitalKey()
                     sync.reset()
@@ -330,6 +357,7 @@ class AppViewModel @Inject constructor(
                             ),
                         )
                     }
+                    activeSessionKey = "${r.value.token}|${r.value.carId}|${r.value.vin}"
                     startPoll()
                     toast("已切换到 ${r.value.displaySeries.ifBlank { vehicle.displayTitle }}", ToastKind.Ok)
                     onDone()
@@ -352,26 +380,47 @@ class AppViewModel @Inject constructor(
     }
 
     fun startDigitalKey() {
-        bleJob?.cancel()
+        if (bleJob?.isActive == true) {
+            bleWake.trySend(Unit)
+            return
+        }
         bleJob = viewModelScope.launch {
+            var forceNext = true
             while (true) {
                 val carId = _state.value.session?.carId.orEmpty()
                 if (carId.isBlank()) {
-                    delay(1_000)
+                    withTimeoutOrNull(1_000L) { bleWake.receive() }
                     continue
                 }
-                when (val d = controller.downloadBleKey()) {
-                    is Outcome.Ok -> controller.probeBle()
+                val force = forceNext
+                forceNext = false
+                when (controller.downloadBleKey()) {
+                    is Outcome.Ok -> controller.probeBle(urgent = bleForeground, force = force)
                     is Outcome.Err -> Unit
                 }
-                delay(20_000)
+                val waitMs = when {
+                    !bleForeground -> BLE_BG_INTERVAL_MS
+                    _state.value.ble == BleLinkState.Connected -> BLE_FG_VERIFY_CONNECTED_MS
+                    else -> BLE_FG_SCAN_GAP_MS
+                }
+                if (withTimeoutOrNull(waitMs) { bleWake.receive() } != null) {
+                    forceNext = true
+                }
             }
         }
     }
 
-    fun onForeground() = sync.onForeground()
+    fun onForeground() {
+        bleForeground = true
+        controller.setBleForeground(true)
+        sync.onForeground()
+    }
 
-    fun onBackground() = sync.onBackground()
+    fun onBackground() {
+        bleForeground = false
+        controller.setBleForeground(false)
+        sync.onBackground()
+    }
 
     /**
      * 首页锁钮按「显示态」取反。显示态不可信时（刚回前台、车况还是开车路上那份）
@@ -397,10 +446,15 @@ class AppViewModel @Inject constructor(
         }
     }
 
-    /** 回到前台立刻扫一轮。走远再回来打开 App 时，别干等 20 秒 probe。 */
+    /** 回到前台立刻扫一轮或核对连接。走远再回来打开 App 时，别干等定时轮询。 */
     fun pokeDigitalKey() {
-        if (_state.value.session?.carId.isNullOrBlank()) return
-        viewModelScope.launch { controller.probeBle() }
+        bleForeground = true
+        controller.setBleForeground(true)
+        if (bleJob?.isActive == true) {
+            bleWake.trySend(Unit)
+        } else if (!_state.value.session?.carId.isNullOrBlank()) {
+            startDigitalKey()
+        }
     }
 
     /** 回前台补打一次签到，顺手刷新积分（签到会加分）。已签过会立刻返回。 */
@@ -432,6 +486,263 @@ class AppViewModel @Inject constructor(
         if (!on) memberDayNotifier.withdraw()
         _state.update { it.copy(memberDayNotify = on) }
         toast(if (on) "有新一期会员日时会提醒你" else "已关闭会员日提醒")
+    }
+
+    /** 启动或回到前台时检查是否有新版本；返回授予未知应用权限后也会自动拉起安装器。 */
+    fun pokeAppUpdate() {
+        val cur = _state.value.appUpdate
+        if (cur.awaitingInstallPermission && appUpdater.canInstallPackages()) {
+            _state.update {
+                it.copy(appUpdate = it.appUpdate.copy(awaitingInstallPermission = false))
+            }
+            installReadyAppUpdate()
+            return
+        }
+        if (cur.downloading || updateCheckJob?.isActive == true || !appUpdater.shouldAutoCheck()) return
+        val now = System.currentTimeMillis()
+        if (now - lastAutoUpdateAttemptAt < AUTO_UPDATE_RETRY_GAP_MS) return
+        lastAutoUpdateAttemptAt = now
+
+        updateCheckJob = viewModelScope.launch {
+            when (val r = appUpdater.fetchLatestRelease()) {
+                is Outcome.Ok -> {
+                    appUpdater.markAutoChecked()
+                    val remote = r.value
+                    if (isNewerAppVersion(BuildConfig.VERSION_NAME, remote.tagName)) {
+                        val cached = appUpdater.cachedReadyApk(remote)
+                        val shouldOpen = !appUpdater.isTagIgnored(remote.tagName) && _state.value.pinPending == null
+                        _state.update {
+                            it.copy(
+                                appUpdate = it.appUpdate.copy(
+                                    available = remote,
+                                    readyApkPath = cached?.absolutePath.orEmpty(),
+                                    dialogOpen = shouldOpen || it.appUpdate.dialogOpen,
+                                ),
+                            )
+                        }
+                    } else {
+                        _state.update {
+                            it.copy(
+                                appUpdate = it.appUpdate.copy(
+                                    available = null,
+                                    readyApkPath = "",
+                                    dialogOpen = false,
+                                ),
+                            )
+                        }
+                    }
+                }
+                is Outcome.Err -> Unit
+            }
+        }
+    }
+
+    fun checkAppUpdateManual() {
+        val cur = _state.value.appUpdate
+        if (cur.downloading) {
+            _state.update { it.copy(appUpdate = it.appUpdate.copy(dialogOpen = true)) }
+            return
+        }
+        if (updateCheckJob?.isActive == true) return
+        _state.update {
+            it.copy(appUpdate = it.appUpdate.copy(checking = true, error = ""))
+        }
+        updateCheckJob = viewModelScope.launch {
+            when (val r = appUpdater.fetchLatestRelease()) {
+                is Outcome.Ok -> {
+                    appUpdater.markAutoChecked()
+                    val remote = r.value
+                    if (isNewerAppVersion(BuildConfig.VERSION_NAME, remote.tagName)) {
+                        val cached = appUpdater.cachedReadyApk(remote)
+                        _state.update {
+                            it.copy(
+                                appUpdate = it.appUpdate.copy(
+                                    checking = false,
+                                    available = remote,
+                                    readyApkPath = cached?.absolutePath.orEmpty(),
+                                    dialogOpen = true,
+                                    error = "",
+                                ),
+                            )
+                        }
+                    } else {
+                        _state.update {
+                            it.copy(
+                                appUpdate = it.appUpdate.copy(
+                                    checking = false,
+                                    available = null,
+                                    readyApkPath = "",
+                                    dialogOpen = false,
+                                    error = "",
+                                ),
+                            )
+                        }
+                        toast("当前已是最新版本 v${BuildConfig.VERSION_NAME}", ToastKind.Ok)
+                    }
+                }
+                is Outcome.Err -> {
+                    _state.update { it.copy(appUpdate = it.appUpdate.copy(checking = false)) }
+                    toast(r.message, ToastKind.Fail)
+                }
+            }
+        }
+    }
+
+    fun openAppUpdateDialog() {
+        if (_state.value.appUpdate.available != null) {
+            _state.update {
+                it.copy(appUpdate = it.appUpdate.copy(dialogOpen = true, error = ""))
+            }
+        } else {
+            checkAppUpdateManual()
+        }
+    }
+
+    fun dismissAppUpdateDialog() {
+        val downloading = _state.value.appUpdate.downloading
+        _state.update {
+            it.copy(
+                appUpdate = it.appUpdate.copy(
+                    dialogOpen = false,
+                    awaitingInstallPermission = false,
+                ),
+            )
+        }
+        if (downloading) {
+            toast("正在后台下载更新，可在设置页查看进度")
+        }
+    }
+
+    fun ignoreCurrentAppUpdate() {
+        val tag = _state.value.appUpdate.available?.tagName ?: return
+        appUpdater.ignoreTag(tag)
+        _state.update {
+            it.copy(
+                appUpdate = it.appUpdate.copy(
+                    dialogOpen = false,
+                    awaitingInstallPermission = false,
+                ),
+            )
+        }
+        toast("已忽略 $tag 自动提醒，仍可在设置页手动更新")
+    }
+
+    fun startOrInstallAppUpdate() {
+        val cur = _state.value.appUpdate
+        val info = cur.available ?: return
+        val readyPath = cur.readyApkPath
+        if (readyPath.isNotBlank() && java.io.File(readyPath).exists()) {
+            installReadyAppUpdate()
+            return
+        }
+        if (updateDownloadJob?.isActive == true) return
+        updateDownloadJob = viewModelScope.launch {
+            _state.update {
+                it.copy(
+                    appUpdate = it.appUpdate.copy(
+                        downloading = true,
+                        progressPercent = 0,
+                        downloadedBytes = 0L,
+                        totalBytes = info.sizeBytes,
+                        readyApkPath = "",
+                        awaitingInstallPermission = false,
+                        error = "",
+                    ),
+                )
+            }
+            when (
+                val r = appUpdater.downloadApk(info) { dl, total, pct ->
+                    _state.update {
+                        it.copy(
+                            appUpdate = it.appUpdate.copy(
+                                downloadedBytes = dl,
+                                totalBytes = total,
+                                progressPercent = pct,
+                            ),
+                        )
+                    }
+                }
+            ) {
+                is Outcome.Ok -> {
+                    val file = r.value
+                    _state.update {
+                        it.copy(
+                            appUpdate = it.appUpdate.copy(
+                                downloading = false,
+                                progressPercent = 100,
+                                downloadedBytes = file.length(),
+                                totalBytes = file.length(),
+                                readyApkPath = file.absolutePath,
+                                error = "",
+                            ),
+                        )
+                    }
+                    launchApkInstaller(file)
+                }
+                is Outcome.Err -> {
+                    _state.update {
+                        it.copy(
+                            appUpdate = it.appUpdate.copy(
+                                downloading = false,
+                                error = r.message,
+                            ),
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun cancelAppUpdateDownload() {
+        updateDownloadJob?.cancel()
+        updateDownloadJob = null
+        _state.update {
+            it.copy(
+                appUpdate = it.appUpdate.copy(
+                    downloading = false,
+                    progressPercent = 0,
+                    downloadedBytes = 0L,
+                ),
+            )
+        }
+        toast("已取消下载")
+    }
+
+    private fun installReadyAppUpdate() {
+        val path = _state.value.appUpdate.readyApkPath
+        if (path.isBlank()) return
+        launchApkInstaller(java.io.File(path))
+    }
+
+    private fun launchApkInstaller(file: java.io.File) {
+        when (appUpdater.installApk(file)) {
+            InstallResult.Launched -> Unit
+            InstallResult.NeedsPermission -> {
+                _state.update {
+                    it.copy(
+                        appUpdate = it.appUpdate.copy(
+                            awaitingInstallPermission = true,
+                            dialogOpen = true,
+                        ),
+                    )
+                }
+                toast("请开启「允许安装未知应用」权限后返回继续安装", ToastKind.Info)
+                appUpdater.openInstallPermissionSettings()
+            }
+            InstallResult.MissingFile -> {
+                _state.update { it.copy(appUpdate = it.appUpdate.copy(readyApkPath = "")) }
+                startOrInstallAppUpdate()
+            }
+            InstallResult.Failed -> {
+                _state.update {
+                    it.copy(
+                        appUpdate = it.appUpdate.copy(
+                            error = "无法拉起系统安装器，请点击「浏览器下载」手动安装",
+                        ),
+                    )
+                }
+            }
+        }
     }
 
     fun stopDigitalKey() {
@@ -481,9 +792,20 @@ class AppViewModel @Inject constructor(
 
     fun logout() {
         stopDigitalKey()
+        activeSessionKey = ""
+        lastRiskSmsSentAt = 0L
+        smsCooldownJob?.cancel()
+        smsCooldownJob = null
         signIn.reset()
         points.clear()
-        _state.update { it.copy(vehicles = emptyList(), vehiclesLoading = false, switchingVin = "") }
+        _state.update {
+            it.copy(
+                vehicles = emptyList(),
+                vehiclesLoading = false,
+                switchingVin = "",
+                smsCooldownSec = 0,
+            )
+        }
         auth.logout()
         // 桌面小组件读的是本地缓存，不清就会一直显示上一个账号的电量。
         viewModelScope.launch(Dispatchers.IO) {
@@ -559,33 +881,94 @@ class AppViewModel @Inject constructor(
     }
 
     fun confirmPin(pin: String) {
-        val pending = _state.value.pinPending ?: return
-        val sms = _state.value.authIsSms
-        val type = _state.value.smsType
-        _state.update { it.copy(pinPending = null, authIsSms = false) }
+        val cur = _state.value
+        if (cur.pinVerifying) return
+        val pending = cur.pinPending ?: return
+        val sms = cur.authIsSms
+        val type = cur.smsType
         if (sms) {
+            _state.update { it.copy(pinVerifying = true, pinError = "") }
             viewModelScope.launch {
                 when (val r = controller.verifyRiskSms(pin, type)) {
                     is Outcome.Ok -> {
-                        toast("验证通过，正在下发", ToastKind.Ok)
+                        _state.update {
+                            it.copy(
+                                pinPending = null,
+                                authIsSms = false,
+                                pinVerifying = false,
+                                pinError = "",
+                            )
+                        }
+                        toast("短信验证通过，正在下发", ToastKind.Ok)
                         dispatch(pending)
                     }
-                    is Outcome.Err -> toast(r.message, ToastKind.Fail)
+                    is Outcome.Err -> {
+                        val hint = if (r.code == "100511" || r.message.contains("验证码")) {
+                            "短信验证码错误或已过期（请填手机短信验证码，非 6 位控车 PIN 码）"
+                        } else {
+                            friendlyMessage(r.message)
+                        }
+                        _state.update {
+                            it.copy(
+                                pinVerifying = false,
+                                pinError = hint,
+                                pinResetSeq = it.pinResetSeq + 1,
+                            )
+                        }
+                    }
                 }
             }
         } else {
+            _state.update { it.copy(pinPending = null, pinVerifying = false, pinError = "") }
             dispatch(pending.copy(pin = pin))
         }
     }
 
-    fun dismissPin() = _state.update { it.copy(pinPending = null, authIsSms = false) }
+    fun dismissPin() = _state.update {
+        it.copy(pinPending = null, authIsSms = false, pinVerifying = false, pinError = "")
+    }
 
-    fun resendSms() {
+    fun resendSms() = requestRiskSms(manual = true)
+
+    private fun requestRiskSms(manual: Boolean) {
+        val now = System.currentTimeMillis()
+        val remainSec = ((SMS_COOLDOWN_MS - (now - lastRiskSmsSentAt)) / 1000L).toInt()
+        if (lastRiskSmsSentAt > 0L && remainSec > 0) {
+            startSmsCooldown(remainSec)
+            if (manual) toast("验证码已发送，请 ${remainSec} 秒后再试")
+            return
+        }
         viewModelScope.launch {
             when (val r = controller.sendRiskSms()) {
-                is Outcome.Ok -> toast("验证码已发送", ToastKind.Ok)
-                is Outcome.Err -> toast(r.message, ToastKind.Fail)
+                is Outcome.Ok -> {
+                    lastRiskSmsSentAt = System.currentTimeMillis()
+                    startSmsCooldown((SMS_COOLDOWN_MS / 1000L).toInt())
+                    _state.update { it.copy(pinError = "") }
+                    toast("短信验证码已发送", ToastKind.Ok)
+                }
+                is Outcome.Err -> {
+                    if (r.code == "40003") {
+                        startSmsCooldown(SMS_RATE_LIMIT_COOLDOWN_SEC)
+                        toast("验证码刚发送过，请直接查收短信", ToastKind.Info)
+                    } else {
+                        _state.update { it.copy(pinError = friendlyMessage(r.message)) }
+                        toast(r.message, ToastKind.Fail)
+                    }
+                }
             }
+        }
+    }
+
+    private fun startSmsCooldown(seconds: Int) {
+        val target = seconds.coerceAtLeast(1)
+        if (_state.value.smsCooldownSec >= target && smsCooldownJob?.isActive == true) return
+        smsCooldownJob?.cancel()
+        smsCooldownJob = viewModelScope.launch {
+            for (s in target downTo 1) {
+                _state.update { it.copy(smsCooldownSec = s) }
+                delay(1_000L)
+            }
+            _state.update { it.copy(smsCooldownSec = 0) }
         }
     }
 
@@ -675,38 +1058,46 @@ class AppViewModel @Inject constructor(
     private fun escalate(request: ControlRequest, err: Outcome.Err, prefix: String = "") {
         when {
             err.message == CloudControlImpl.PIN_REQUIRED -> {
-                Diag.w("ui", "pin required ${request.cmd.cloud}")
+                Diag.w("ui", "pin required ${request.cmd.cloud} code=${err.code}")
+                val wrongPinMsg = if (err.code == CloudControlImpl.PIN_WRONG_CODE) {
+                    friendlyMessage(err.cause?.message.orEmpty(), fallback = "控车 PIN 码错误，请重新输入")
+                } else {
+                    ""
+                }
                 _state.update {
                     it.copy(
-                        pinPending = request,
-                        pinTitle = "输入控车 PIN",
-                        pinSub = request.cmd.label,
+                        pinPending = request.copy(pin = null),
+                        pinTitle = "输入 6 位控车 PIN 码",
+                        pinSub = "${request.cmd.label} · 请输入官方 App 设置的控车码",
                         authIsSms = false,
+                        pinVerifying = false,
+                        pinError = wrongPinMsg,
+                        pinResetSeq = it.pinResetSeq + 1,
                     )
                 }
             }
             err.message == CloudControlImpl.SMS_REQUIRED -> {
                 Diag.w("ui", "sms required ${request.cmd.cloud} code=${err.code}")
                 val type = if (err.code == "1005") "1" else "0"
+                val mobile = _state.value.session?.mobile.orEmpty()
+                val phonePart = if (mobile.length == 11) {
+                    "已向 ${mobile.take(3)}****${mobile.takeLast(4)} 发送短信，"
+                } else {
+                    ""
+                }
                 _state.update {
                     it.copy(
                         pinPending = request,
-                        pinTitle = "短信验证",
-                        pinSub = if (type == "1") {
-                            "因安全策略升级，本次操作需短信验证"
-                        } else {
-                            "官方风控要求短信验证，验证码将发到登录手机"
-                        },
+                        pinTitle = if (type == "1") "新设备短信验证" else "安全短信验证",
+                        pinSub = "${phonePart}请输入手机收到的 6 位短信验证码（非控车 PIN 码）",
                         authIsSms = true,
                         smsType = type,
+                        pinVerifying = false,
+                        pinError = "",
+                        pinResetSeq = it.pinResetSeq + 1,
                     )
                 }
-                viewModelScope.launch {
-                    when (val sms = controller.sendRiskSms()) {
-                        is Outcome.Ok -> toast("验证码已发送", ToastKind.Ok)
-                        is Outcome.Err -> toast(sms.message, ToastKind.Fail)
-                    }
-                }
+                requestRiskSms(manual = false)
             }
             else -> toast(prefix + err.message, ToastKind.Fail)
         }
@@ -881,5 +1272,23 @@ class AppViewModel @Inject constructor(
 
         /** GATT 掉线后等多久还没连上，就按走远自动锁来显示。短于监督超时，避开中距离假掉线。 */
         private const val WALK_AWAY_LOCK_MS = 5_000L
+
+        /** 前台已连接时定时核对 OS GATT 活性间隔。 */
+        private const val BLE_FG_VERIFY_CONNECTED_MS = 3_000L
+
+        /** 前台未连接时加快蓝牙检测频率。 */
+        private const val BLE_FG_SCAN_GAP_MS = 4_500L
+
+        /** 后台低功耗检测间隔。 */
+        private const val BLE_BG_INTERVAL_MS = 25_000L
+
+        /** 风控短信发送冷却时间（60 秒）。 */
+        private const val SMS_COOLDOWN_MS = 60_000L
+
+        /** 服务端返回 40003 限频时的回退冷却秒数。 */
+        private const val SMS_RATE_LIMIT_COOLDOWN_SEC = 30
+
+        /** 自动检查失败后的最小重试间隔，避免刚失败就重复请求。 */
+        private const val AUTO_UPDATE_RETRY_GAP_MS = 60_000L
     }
 }

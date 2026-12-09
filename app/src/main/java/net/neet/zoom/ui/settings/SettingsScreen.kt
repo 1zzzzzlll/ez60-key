@@ -30,6 +30,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import net.neet.zoom.BuildConfig
 import net.neet.zoom.core.blekey.BleLinkState
 import net.neet.zoom.core.designsystem.component.PillKind
 import net.neet.zoom.core.designsystem.component.ZoomBottomSheet
@@ -49,6 +50,7 @@ import net.neet.zoom.core.designsystem.icon.ZoomIcons
 import net.neet.zoom.core.designsystem.theme.ZoomDimens
 import net.neet.zoom.core.designsystem.theme.ZoomTheme
 import net.neet.zoom.core.designsystem.theme.ZoomType
+import net.neet.zoom.core.model.AppUpdateUiState
 import net.neet.zoom.core.model.CornerStyle
 import net.neet.zoom.core.model.LauncherIcon
 import net.neet.zoom.core.model.MemberVehicle
@@ -90,6 +92,8 @@ fun SettingsScreen(
     diagHint: String = "还没有记录",
     onShareDiag: () -> Unit = {},
     onClearDiag: () -> Unit = {},
+    appUpdate: AppUpdateUiState = AppUpdateUiState(),
+    onCheckUpdate: () -> Unit = {},
 ) {
     val c = ZoomTheme.colors
     var vehicleSheet by remember { mutableStateOf(false) }
@@ -234,8 +238,35 @@ fun SettingsScreen(
             }
             item { ZoomSection("通用") }
             item {
+                val avail = appUpdate.available
+                val updateSub = when {
+                    appUpdate.downloading ->
+                        "正在下载 ${avail?.tagName.orEmpty()} · ${appUpdate.progressPercent.coerceAtLeast(0)}%"
+                    appUpdate.checking -> "正在连接 GitHub 检查新版本…"
+                    avail != null ->
+                        "发现新版本 ${avail.tagName} · 点此立即更新"
+                    else -> "当前 v${BuildConfig.VERSION_NAME} · 自动检测 GitHub 新版本"
+                }
                 ZoomCard(padding = PaddingValues(12.dp)) {
-                    ZoomListRow("退出登录", icon = ZoomIcons.Logout, showChevron = false, divider = false, onClick = onLogout)
+                    ZoomListRow(
+                        title = "检查应用更新",
+                        subtitle = updateSub,
+                        icon = ZoomIcons.Ota,
+                        trailing = if (appUpdate.available != null) {
+                            {
+                                ZoomPill(
+                                    if (appUpdate.readyApkPath.isNotBlank()) "可安装" else "新版本",
+                                    PillKind.Accent,
+                                )
+                                Spacer(Modifier.width(6.dp))
+                            }
+                        } else {
+                            null
+                        },
+                        divider = false,
+                        onClick = onCheckUpdate,
+                    )
+                    ZoomListRow("退出登录", icon = ZoomIcons.Logout, showChevron = false, divider = true, onClick = onLogout)
                 }
             }
         }

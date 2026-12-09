@@ -291,6 +291,16 @@ fun HomeScreen(
         send()
     }
 
+    // 首页空调调温防抖下发：与空调二级页双向同步显示温度，停顿 700ms 后统一下发 OpenAir。
+    var homeTemp by remember(acTemp) { mutableIntStateOf(acTemp) }
+    var tempStepSeq by remember { mutableIntStateOf(0) }
+    val latestHomeTemp by rememberUpdatedState(homeTemp)
+    LaunchedEffect(tempStepSeq) {
+        if (tempStepSeq == 0) return@LaunchedEffect
+        delay(700)
+        onCmdArgs(ControlCmd.OpenAir, mapOf("temperature" to latestHomeTemp.toString()))
+    }
+
     // 快捷控车按钮点击后直接下发执行，不弹二次确认框。
     fun tapQuick(btn: WidgetButton) {
         when (btn) {
@@ -299,8 +309,14 @@ fun HomeScreen(
                 fire(QuickKey.Lock, ControlRequest(cmd)) { onLockToggle(cmd) }
             }
             WidgetButton.AirToggle -> {
+                tempStepSeq = 0
                 val cmd = if (shown.airOn) ControlCmd.CloseAir else ControlCmd.OpenAir
-                fire(QuickKey.Ac, ControlRequest(cmd)) { onCmdArgs(cmd, emptyMap()) }
+                val args = if (cmd == ControlCmd.OpenAir) {
+                    mapOf("temperature" to latestHomeTemp.toString())
+                } else {
+                    emptyMap()
+                }
+                fire(QuickKey.Ac, ControlRequest(cmd, args)) { onCmdArgs(cmd, args) }
             }
             WidgetButton.FindCar -> {
                 fire(QuickKey.Find, ControlRequest(ControlCmd.RemoteSearchCar)) { onCmd(ControlCmd.RemoteSearchCar) }
@@ -350,16 +366,6 @@ fun HomeScreen(
                 }
             }
         }
-    }
-
-    // 首页空调调温防抖下发：与空调二级页双向同步显示温度，停顿 700ms 后统一下发 OpenAir。
-    var homeTemp by remember(acTemp) { mutableIntStateOf(acTemp) }
-    var tempStepSeq by remember { mutableIntStateOf(0) }
-    val latestHomeTemp by rememberUpdatedState(homeTemp)
-    LaunchedEffect(tempStepSeq) {
-        if (tempStepSeq == 0) return@LaunchedEffect
-        delay(700)
-        onCmdArgs(ControlCmd.OpenAir, mapOf("temperature" to latestHomeTemp.toString()))
     }
 
     var reorderMode by remember { mutableStateOf(false) }
@@ -431,7 +437,7 @@ fun HomeScreen(
                             flashToken = flashToken,
                             onPaint = onPaint,
                         )
-                        HeroMeta(shown, ble)
+                        HeroMeta(shown, ble, bleRke)
                     }
                 }
                 item(key = "bento-grid") {
@@ -1496,7 +1502,7 @@ private fun Hero(
 }
 
 @Composable
-private fun HeroMeta(v: VehicleSnapshot, ble: BleLinkState) {
+private fun HeroMeta(v: VehicleSnapshot, ble: BleLinkState, bleRke: Boolean) {
     val c = ZoomTheme.colors
     Row(
         Modifier
@@ -1506,7 +1512,7 @@ private fun HeroMeta(v: VehicleSnapshot, ble: BleLinkState) {
     ) {
         val odo = odometerKm(v.totalOdometer)?.let { "总里程 $it km" }
         BasicText(
-            listOfNotNull(if (v.charging) chargeNote(v) else channelLabel(ble), odo).joinToString(" · "),
+            listOfNotNull(if (v.charging) chargeNote(v) else channelLabel(ble, bleRke), odo).joinToString(" · "),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f).padding(end = 12.dp),
@@ -1731,7 +1737,7 @@ private fun WidgetButton.toQuickView(v: VehicleSnapshot): QuickButtonView = when
     }
     WidgetButton.AirToggle -> QuickButtonView(
         icon = if (v.airOn) ZoomIcons.AcFill else ZoomIcons.Ac,
-        title = if (v.airOn) "${v.airTempText.ifBlank { "24" }}°" else "空调",
+        title = if (v.airOn) "${v.resolvedAirTemp()}°" else "空调",
         sub = if (v.airOn) "运行中" else "已关闭",
         active = v.airOn,
         warn = false,
@@ -2798,9 +2804,9 @@ internal fun odometerKm(raw: String): String? {
     return "%,d".format(Locale.ROOT, km.toLong())
 }
 
-private fun channelLabel(ble: BleLinkState): String = when (ble) {
-    BleLinkState.Connected -> "近车蓝牙"
-    BleLinkState.Nearby -> "已靠近"
+private fun channelLabel(ble: BleLinkState, bleRke: Boolean): String = when {
+    ble == BleLinkState.Connected && bleRke -> "近车蓝牙"
+    ble == BleLinkState.Nearby -> "已靠近"
     else -> "云端控车"
 }
 

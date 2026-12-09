@@ -9,8 +9,10 @@ package net.neet.zoom.core.model
 data class ControlHold(
     val until: Long,
     val windowsUntil: Long = 0,
+    val airUntil: Long = 0,
     val locks: Int? = null,
     val windowsClosed: Boolean? = null,
+    val air: AirHold? = null,
     val sentry: Int? = null,
     val charge: ChargeHold? = null,
     val heat: HeatHold? = null,
@@ -22,6 +24,7 @@ data class ControlHold(
     val empty: Boolean
         get() = locks == null &&
             windowsClosed == null &&
+            air == null &&
             sentry == null &&
             charge == null &&
             heat == null &&
@@ -35,8 +38,16 @@ data class ControlHold(
 
         /** 锁/窗钉住的时间：够 TBox 把车况传上来，窗若真没关也能尽快改回「已开」。 */
         const val WINDOW_HOLD_MS = 30_000L
+
+        /** 空调开关与温度钉住的时间：避免云端刚开未更新温度时回闪 32° 占位值。 */
+        const val AIR_HOLD_MS = 30_000L
     }
 }
+
+data class AirHold(
+    val on: Boolean,
+    val temp: String = "",
+)
 
 data class ChargeHold(
     val on: Boolean,
@@ -56,6 +67,8 @@ fun ControlHold?.pin(request: ControlRequest, applied: VehicleSnapshot, now: Lon
     val windowCmd = request.cmd == ControlCmd.LockDoor ||
         request.cmd == ControlCmd.CloseWindow ||
         request.cmd == ControlCmd.OpenWindow
+    val isFrontDefrost = request.cmd == ControlCmd.OpenAir && !request.args["frontDefrostStatus"].isNullOrBlank()
+    val isAirSwitch = (request.cmd == ControlCmd.OpenAir && !isFrontDefrost) || request.cmd == ControlCmd.CloseAir
     return ControlHold(
         until = now + ControlHold.HOLD_MS,
         windowsUntil = when {
@@ -63,6 +76,7 @@ fun ControlHold?.pin(request: ControlRequest, applied: VehicleSnapshot, now: Lon
             windowCmd -> now + ControlHold.WINDOW_HOLD_MS
             else -> cur?.windowsUntil ?: 0L
         },
+        airUntil = if (isAirSwitch) now + ControlHold.AIR_HOLD_MS else cur?.airUntil ?: 0L,
         locks = when (request.cmd) {
             ControlCmd.LockDoor, ControlCmd.UnLockDoor -> applied.driverDoorLock
             else -> cur?.locks
@@ -72,6 +86,12 @@ fun ControlHold?.pin(request: ControlRequest, applied: VehicleSnapshot, now: Lon
             ControlCmd.OpenWindow -> false
             ControlCmd.UnLockDoor -> null
             else -> cur?.windowsClosed
+        },
+        air = when {
+            request.cmd == ControlCmd.OpenAir && !isFrontDefrost ->
+                AirHold(on = true, temp = applied.airConditioningSetTemperature)
+            request.cmd == ControlCmd.CloseAir -> AirHold(on = false)
+            else -> cur?.air
         },
         sentry = if (request.cmd == ControlCmd.SetSentryMode) applied.sentry else cur?.sentry,
         charge = if (request.cmd == ControlCmd.ReserveCharge || request.cmd == ControlCmd.CancelReserve) {
@@ -92,7 +112,7 @@ fun ControlHold?.pin(request: ControlRequest, applied: VehicleSnapshot, now: Lon
         } else {
             cur?.heat
         },
-        frontDefrost = if (request.cmd == ControlCmd.OpenAir && request.args.containsKey("frontDefrostStatus")) {
+        frontDefrost = if (isFrontDefrost) {
             applied.frontDefrosterSwitch
         } else {
             cur?.frontDefrost
@@ -123,7 +143,8 @@ fun mergeHeld(prev: VehicleSnapshot, remote: VehicleSnapshot, held: ControlHold?
     var hold = held
     val live = h != null && now < h.until
     val windowsLive = h != null && now < h.windowsUntil && h.windowsClosed != null
-    if (h != null && !live && !windowsLive) hold = null
+    val airLive = h != null && now < h.airUntil && h.air != null
+    if (h != null && !live && !windowsLive && !airLive) hold = null
 
     /** 单值开关：云端等于钉住值就摘掉，否则继续显示钉住值。 */
     fun <T : Any> settle(pinned: T?, cloud: T, clear: (ControlHold) -> ControlHold): T {
@@ -178,6 +199,25 @@ fun mergeHeld(prev: VehicleSnapshot, remote: VehicleSnapshot, held: ControlHold?
     val rearDefrost = settle(h?.rearDefrost, remote.rearDefrosterSwitch) { it.copy(rearDefrost = null) }
     val purifier = settle(h?.purifier, remote.airPurifierStatus) { it.copy(purifier = null) }
 
+    var air: AirHold? = null
+    if (h != null && h.air != null && now >= h.airUntil) {
+        hold = hold?.copy(air = null, airUntil = 0)
+    } else if (h != null && airLive) {
+        val pinnedAir = h.air
+        val caughtUp = if (pinnedAir.on) {
+            val wantTemp = parseValidAirTemperature(pinnedAir.temp)
+            val remoteTemp = parseValidAirTemperature(remote.airConditioningSetTemperature)
+            remote.airOn && (wantTemp == null || remoteTemp == wantTemp)
+        } else {
+            !remote.airOn
+        }
+        if (caughtUp) {
+            hold = (hold ?: h).copy(air = null, airUntil = 0)
+        } else {
+            air = pinnedAir
+        }
+    }
+
     if (hold?.empty == true) hold = null
 
     var out = remote.copy(
@@ -222,6 +262,22 @@ fun mergeHeld(prev: VehicleSnapshot, remote: VehicleSnapshot, held: ControlHold?
             leftRearWindowDegree = degree,
             rightRearWindowDegree = degree,
         )
+    }
+    if (air != null) {
+        out = if (air.on) {
+            out.copy(
+                airStatus = 1,
+                airNestedStatus = 1,
+                airConditioningSetTemperature = air.temp.ifBlank { out.airConditioningSetTemperature },
+            )
+        } else {
+            out.copy(
+                airStatus = 0,
+                airNestedStatus = 0,
+                frontReqWindLevel = 0,
+                airConditioningHairRatings = 0,
+            )
+        }
     }
     return HoldMerge(out, hold, windowsLeftOpen)
 }

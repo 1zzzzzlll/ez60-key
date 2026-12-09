@@ -2,4 +2,5 @@
 <paths>
     <cache-path name="manuals" path="manuals/" />
     <cache-path name="diag" path="diag/" />
+    <cache-path name="updates" path="updates/" />
 </paths>
