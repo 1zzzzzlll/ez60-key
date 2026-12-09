@@ -75,7 +75,7 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginTop="-6dp"
-            android:layout_marginBottom="-8dp"
+            android:layout_marginBottom="-5dp"
             android:orientation="horizontal">
 
             <TextView
@@ -99,23 +99,72 @@
                 android:fontFamily="@font/manrope"
                 android:fontVariationSettings="'wght' 500"
                 android:includeFontPadding="false"
-                android:text="%"
+                android:text="km"
                 android:textColor="@color/wg_text2"
                 android:textSize="12sp" />
         </LinearLayout>
 
-        <TextView
-            android:id="@+id/widget_range"
+        <LinearLayout
+            android:id="@+id/widget_range_row"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:ellipsize="end"
-            android:fontFamily="sans-serif-medium"
-            android:includeFontPadding="false"
-            android:maxWidth="210dp"
-            android:maxLines="1"
-            android:text="纯电 — km · 燃油 — km"
-            android:textColor="@color/wg_text2"
-            android:textSize="11sp" />
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <ImageView
+                android:id="@+id/widget_range_ev_icon"
+                android:layout_width="12dp"
+                android:layout_height="12dp"
+                android:layout_marginEnd="3dp"
+                android:importantForAccessibility="no"
+                android:src="@drawable/ic_widget_ev"
+                android:tint="@color/wg_text2" />
+
+            <TextView
+                android:id="@+id/widget_range"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:ellipsize="end"
+                android:fontFamily="sans-serif-medium"
+                android:includeFontPadding="false"
+                android:maxWidth="180dp"
+                android:maxLines="1"
+                android:text="— km"
+                android:textColor="@color/wg_text2"
+                android:textSize="11sp" />
+
+            <TextView
+                android:id="@+id/widget_range_sep"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="5dp"
+                android:layout_marginEnd="5dp"
+                android:includeFontPadding="false"
+                android:text="·"
+                android:textColor="@color/wg_text3"
+                android:textSize="11sp" />
+
+            <ImageView
+                android:id="@+id/widget_range_oil_icon"
+                android:layout_width="12dp"
+                android:layout_height="12dp"
+                android:layout_marginEnd="3dp"
+                android:importantForAccessibility="no"
+                android:src="@drawable/ic_widget_fuel"
+                android:tint="#FFF59E0B" />
+
+            <TextView
+                android:id="@+id/widget_range_oil"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:ellipsize="end"
+                android:fontFamily="sans-serif-medium"
+                android:includeFontPadding="false"
+                android:maxLines="1"
+                android:text="— km"
+                android:textColor="@color/wg_text2"
+                android:textSize="11sp" />
+        </LinearLayout>
 
         <LinearLayout
             android:layout_width="wrap_content"

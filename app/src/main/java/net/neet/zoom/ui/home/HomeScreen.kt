@@ -90,6 +90,7 @@ import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -812,7 +813,7 @@ private fun Hero(
         Modifier
             .fillMaxWidth()
             .bleed(ZoomTheme.dimens.pagePad)
-            .height(if (vehicle.hasFuel) 338.dp else 312.dp)
+            .height(if (vehicle.hasFuel) 368.dp else 320.dp)
             .clipToBounds(),
     ) {
         // 地平线 + 车底阴影 + 充电地面微光
@@ -1209,7 +1210,7 @@ private fun Hero(
 
         RangeBlock(
             vehicle,
-            Modifier.padding(start = 24.dp, top = if (vehicle.hasFuel) 4.dp else 12.dp),
+            Modifier.padding(start = 24.dp, top = if (vehicle.hasFuel) 2.dp else 10.dp),
         )
     }
 }
@@ -1276,40 +1277,45 @@ private fun RangeBlock(v: VehicleSnapshot, modifier: Modifier) {
                 }
             }
         }
-        Spacer(Modifier.height(if (v.hasFuel) 4.dp else 8.dp))
+        Spacer(Modifier.height(if (v.hasFuel) 2.dp else 6.dp))
         BasicText(
             buildAnnotatedString {
                 append(v.totalRangeMile.toString())
                 withStyle(
                     SpanStyle(
                         fontFamily = ZoomNumFamily,
-                        fontSize = ZoomTheme.dimens.lg,
+                        fontSize = if (v.hasFuel) 17.sp else ZoomTheme.dimens.lg,
                         fontWeight = FontWeight.Normal,
                         letterSpacing = 0.sp,
                         color = c.text2,
                     ),
                 ) { append(" km") }
             },
-            style = ZoomType.hero.copy(color = c.text),
+            style = ZoomType.hero.copy(
+                color = c.text,
+                fontSize = if (v.hasFuel) 62.sp else 74.sp,
+                lineHeight = if (v.hasFuel) 58.sp else 70.sp,
+                platformStyle = PlatformTextStyle(includeFontPadding = false),
+            ),
         )
-        Spacer(Modifier.height(if (v.hasFuel) 6.dp else 10.dp))
+        Spacer(Modifier.height(if (v.hasFuel) 8.dp else 10.dp))
 
         if (v.hasFuel) {
             val evClr = if (v.charging) c.positive else c.ink
             val evBarClr = if (v.charging) c.positive else c.live
-            // 统一电与油图标的 20dp 徽章底框与 14dp 矢量尺寸
+            // 统一电与油图标的 18dp 徽章底框与 12dp 矢量尺寸
             Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(
                         Modifier
-                            .size(20.dp)
-                            .clip(RoundedCornerShape(6.dp))
+                            .size(18.dp)
+                            .clip(RoundedCornerShape(5.dp))
                             .background(if (v.charging) c.positive.copy(alpha = 0.16f) else c.accentSoft),
                         contentAlignment = Alignment.Center,
                     ) {
-                        ZoomIcon(ZoomIcons.Energy, Modifier.size(13.dp), evClr, scaleWithUser = false)
+                        ZoomIcon(ZoomIcons.Energy, Modifier.size(12.dp), evClr, scaleWithUser = false)
                     }
-                    Spacer(Modifier.width(7.dp))
+                    Spacer(Modifier.width(6.dp))
                     BasicText(
                         "${v.socDsp}% · ${v.remainedPowerMile} km",
                         maxLines = 1,
@@ -1320,22 +1326,22 @@ private fun RangeBlock(v: VehicleSnapshot, modifier: Modifier) {
                         ),
                     )
                 }
-                EnergyTrackBar(v.socDsp / 100f, evBarClr, c.well, Modifier.width(136.dp))
+                EnergyTrackBar(v.socDsp / 100f, evBarClr, c.well, Modifier.width(116.dp))
             }
-            Spacer(Modifier.height(7.dp))
+            Spacer(Modifier.height(6.dp))
             val fuelPct = v.fuelPercent
             Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(
                         Modifier
-                            .size(20.dp)
-                            .clip(RoundedCornerShape(6.dp))
+                            .size(18.dp)
+                            .clip(RoundedCornerShape(5.dp))
                             .background(fuelAccent.copy(alpha = 0.16f)),
                         contentAlignment = Alignment.Center,
                     ) {
-                        FuelPumpIcon(fuelAccent, Modifier.size(13.dp))
+                        FuelPumpIcon(fuelAccent, Modifier.size(12.dp))
                     }
-                    Spacer(Modifier.width(7.dp))
+                    Spacer(Modifier.width(6.dp))
                     BasicText(
                         "${fuelPct?.let { "$it%" } ?: "—"} · ${v.remainedOilMile} km",
                         maxLines = 1,
@@ -1343,7 +1349,7 @@ private fun RangeBlock(v: VehicleSnapshot, modifier: Modifier) {
                         style = ZoomType.caption.num().copy(color = c.text2, fontWeight = FontWeight.Medium),
                     )
                 }
-                EnergyTrackBar((fuelPct ?: 0) / 100f, fuelAccent, c.well, Modifier.width(136.dp))
+                EnergyTrackBar((fuelPct ?: 0) / 100f, fuelAccent, c.well, Modifier.width(116.dp))
             }
         } else {
             Row(verticalAlignment = Alignment.CenterVertically) {

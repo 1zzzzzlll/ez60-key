@@ -64,6 +64,17 @@ object WidgetSnapshot {
     ) {
         val known: Boolean get() = soc >= 0
 
+        val hasFuel: Boolean get() = oilRangeKm >= 0
+
+        /** 综合续航总公里数：增程车为电续航 + 油续航，纯电车为电续航；无有效读数时返回 -1。 */
+        val totalRangeKm: Int
+            get() = when {
+                !known -> -1
+                hasFuel -> evRangeKm.coerceAtLeast(0) + oilRangeKm.coerceAtLeast(0)
+                evRangeKm >= 0 -> evRangeKm
+                else -> -1
+            }
+
         /** 超过 30 分钟就当过期，界面上要标出来，别让用户拿旧电量做决定。 */
         val stale: Boolean
             get() = updatedAt > 0 && System.currentTimeMillis() - updatedAt > 30 * 60_000L

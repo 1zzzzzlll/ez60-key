@@ -28,7 +28,6 @@ import net.neet.zoom.core.model.ControlRequest
 import net.neet.zoom.core.model.ThemeMode
 import net.neet.zoom.core.model.WidgetButton
 import net.neet.zoom.core.model.formatWidgetRangeSmall
-import net.neet.zoom.core.model.formatWidgetRangeWide
 import net.neet.zoom.core.model.resolveRequest
 import net.neet.zoom.data.AppearanceStore
 import net.neet.zoom.ui.res.carDrawable
@@ -168,6 +167,7 @@ internal fun renderWidget(
     ink.background(R.id.widget_refresh, R.drawable.widget_chip_dark, R.drawable.widget_chip_light)
 
     views.setViewVisibility(R.id.widget_unit, View.VISIBLE)
+    views.setTextViewText(R.id.widget_unit, if (wide) "km" else "%")
     views.setViewVisibility(R.id.widget_dot, View.VISIBLE)
     views.setViewVisibility(R.id.widget_state, View.VISIBLE)
     views.setViewVisibility(R.id.widget_upd, View.VISIBLE)
@@ -180,18 +180,54 @@ internal fun renderWidget(
         views.setTextViewTextSize(R.id.widget_soc, TypedValue.COMPLEX_UNIT_SP, 24f)
         views.setViewVisibility(R.id.widget_unit, View.GONE)
         views.setTextViewText(R.id.widget_range, "点击进入 zoom 登录")
-        if (!wide) views.setViewVisibility(R.id.widget_range_oil, View.GONE)
+        if (wide) {
+            views.setViewVisibility(R.id.widget_range_ev_icon, View.GONE)
+            views.setViewVisibility(R.id.widget_range_sep, View.GONE)
+            views.setViewVisibility(R.id.widget_range_oil_icon, View.GONE)
+            views.setViewVisibility(R.id.widget_range_oil, View.GONE)
+        } else {
+            views.setViewVisibility(R.id.widget_range_oil, View.GONE)
+        }
         views.setViewVisibility(R.id.widget_dot, View.GONE)
         views.setViewVisibility(R.id.widget_state, if (wide) View.GONE else View.INVISIBLE)
         views.setViewVisibility(R.id.widget_upd, if (wide) View.GONE else View.INVISIBLE)
     } else {
-        views.setTextViewText(R.id.widget_soc, if (data.known) data.soc.toString() else "--")
         if (wide) {
             views.setTextViewText(
-                R.id.widget_range,
-                formatWidgetRangeWide(data.known, data.evRangeKm, data.oilRangeKm),
+                R.id.widget_soc,
+                if (data.totalRangeKm >= 0) data.totalRangeKm.toString() else "--",
             )
+            views.setViewVisibility(R.id.widget_range_ev_icon, View.VISIBLE)
+            ink.tint(R.id.widget_range_ev_icon) { if (data.charging) it.positive else it.ink }
+            ink.tint(R.id.widget_range_oil_icon) { Color(0xFFF59E0B) }
+            ink.text(R.id.widget_range) { if (data.charging) it.positive else it.text2 }
+            ink.text(R.id.widget_range_sep) { it.text3 }
+            ink.text(R.id.widget_range_oil) { it.text2 }
+            when {
+                !data.known -> {
+                    views.setTextViewText(R.id.widget_range, "— km")
+                    views.setViewVisibility(R.id.widget_range_sep, View.VISIBLE)
+                    views.setViewVisibility(R.id.widget_range_oil_icon, View.VISIBLE)
+                    views.setViewVisibility(R.id.widget_range_oil, View.VISIBLE)
+                    views.setTextViewText(R.id.widget_range_oil, "— km")
+                }
+                data.hasFuel -> {
+                    val evText = if (data.evRangeKm >= 0) "${data.evRangeKm} km" else "— km"
+                    views.setTextViewText(R.id.widget_range, evText)
+                    views.setViewVisibility(R.id.widget_range_sep, View.VISIBLE)
+                    views.setViewVisibility(R.id.widget_range_oil_icon, View.VISIBLE)
+                    views.setViewVisibility(R.id.widget_range_oil, View.VISIBLE)
+                    views.setTextViewText(R.id.widget_range_oil, "${data.oilRangeKm} km")
+                }
+                else -> {
+                    views.setTextViewText(R.id.widget_range, "${data.soc}%")
+                    views.setViewVisibility(R.id.widget_range_sep, View.GONE)
+                    views.setViewVisibility(R.id.widget_range_oil_icon, View.GONE)
+                    views.setViewVisibility(R.id.widget_range_oil, View.GONE)
+                }
+            }
         } else {
+            views.setTextViewText(R.id.widget_soc, if (data.known) data.soc.toString() else "--")
             val (evLine, oilLine) = formatWidgetRangeSmall(data.known, data.evRangeKm, data.oilRangeKm)
             views.setTextViewText(R.id.widget_range, evLine)
             if (oilLine != null) {
