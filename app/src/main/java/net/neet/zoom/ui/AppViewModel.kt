@@ -47,6 +47,7 @@ import net.neet.zoom.core.model.SignUiState
 import net.neet.zoom.core.model.ThemeMode
 import net.neet.zoom.core.model.Trip
 import net.neet.zoom.core.model.VehicleSnapshot
+import net.neet.zoom.core.model.WidgetButton
 import net.neet.zoom.core.model.batteryHeatArgs
 import net.neet.zoom.core.model.openAirArgs
 import net.neet.zoom.core.model.reserveChargeArgs
@@ -458,6 +459,7 @@ class AppViewModel @Inject constructor(
 
     fun setTheme(mode: ThemeMode) = appearanceStore.setTheme(mode)
     fun setPaint(id: PaintId) = appearanceStore.setPaint(id)
+    fun setWidgetButtons(buttons: List<WidgetButton>) = appearanceStore.setWidgetButtons(buttons)
 
     fun logout() {
         stopDigitalKey()

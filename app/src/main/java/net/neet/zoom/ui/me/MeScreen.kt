@@ -128,7 +128,7 @@ fun MeScreen(
                 ZoomListRow("系统升级", "车机 OTA 版本与进度", ZoomIcons.Ota, onClick = onOta)
                 ZoomListRow("驾驶指南", "用车手册，备查", ZoomIcons.Book, onClick = onManuals)
                 ZoomListRow("提醒", "规则与历史", ZoomIcons.Bell, onClick = onNotify)
-                ZoomListRow("桌面小组件", "电量 · 续航 · 锁车", ZoomIcons.Grid, onClick = onWidget)
+                ZoomListRow("桌面小组件", "电量 · 油电续航 · 自定义按钮", ZoomIcons.Grid, onClick = onWidget)
                 ZoomListRow("设置", "外观 · 车漆", ZoomIcons.Gear, onClick = onSettings)
             }
         }

@@ -13,11 +13,14 @@ import androidx.core.view.WindowCompat
 import android.graphics.Color
 import dagger.hilt.android.AndroidEntryPoint
 import net.neet.zoom.core.model.AlertTarget
+import net.neet.zoom.core.model.ControlCmd
+import net.neet.zoom.core.model.ControlRequest
 import net.neet.zoom.ui.ZoomRoot
 
 @AndroidEntryPoint
 class MainActivity : ComponentActivity() {
     private val launchShortcut = mutableStateOf<String?>(null)
+    private val launchWidgetCmd = mutableStateOf<ControlRequest?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -29,9 +32,12 @@ class MainActivity : ComponentActivity() {
         WindowCompat.getInsetsController(window, window.decorView).isAppearanceLightStatusBars = false
         setContent {
             val shortcut by launchShortcut
+            val widgetCmd by launchWidgetCmd
             ZoomRoot(
                 openShortcut = shortcut,
                 onConsumedShortcut = { launchShortcut.value = null },
+                pendingWidgetCmd = widgetCmd,
+                onConsumedWidgetCmd = { launchWidgetCmd.value = null },
             )
         }
     }
@@ -44,6 +50,17 @@ class MainActivity : ComponentActivity() {
 
     private fun consumeLaunch(intent: Intent?) {
         if (intent == null) return
+        val widgetCmdRaw = intent.getStringExtra(EXTRA_WIDGET_CMD).orEmpty()
+        if (widgetCmdRaw.isNotBlank()) {
+            val cmd = ControlCmd.entries.firstOrNull { it.name == widgetCmdRaw }
+            if (cmd != null) {
+                val bundle = intent.getBundleExtra(EXTRA_WIDGET_ARGS)
+                val args = bundle?.keySet()?.associateWith { bundle.getString(it).orEmpty() }.orEmpty()
+                launchWidgetCmd.value = ControlRequest(cmd, args)
+            }
+            intent.removeExtra(EXTRA_WIDGET_CMD)
+            intent.removeExtra(EXTRA_WIDGET_ARGS)
+        }
         val shortcut = intent.getStringExtra(EXTRA_SHORTCUT).orEmpty().ifBlank {
             if (intent.getBooleanExtra(EXTRA_MEMBER_DAY, false)) SHORTCUT_MEMBER_DAY else ""
         }
@@ -56,6 +73,8 @@ class MainActivity : ComponentActivity() {
     companion object {
         const val EXTRA_MEMBER_DAY = "open_member_day"
         const val EXTRA_SHORTCUT = "shortcut"
+        const val EXTRA_WIDGET_CMD = "widget_cmd"
+        const val EXTRA_WIDGET_ARGS = "widget_args"
         const val SHORTCUT_LOCK = "lock"
         const val SHORTCUT_UNLOCK = "unlock"
         const val SHORTCUT_SEARCH = "search"
@@ -82,5 +101,19 @@ class MainActivity : ComponentActivity() {
                 .setAction("net.neet.zoom.SHORTCUT")
                 .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
                 .putExtra(EXTRA_SHORTCUT, action)
+
+        fun widgetCommandIntent(context: Context, request: ControlRequest): Intent =
+            Intent(context, MainActivity::class.java)
+                .setAction("net.neet.zoom.WIDGET_CMD")
+                .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                .putExtra(EXTRA_WIDGET_CMD, request.cmd.name)
+                .apply {
+                    if (request.args.isNotEmpty()) {
+                        putExtra(
+                            EXTRA_WIDGET_ARGS,
+                            Bundle().apply { request.args.forEach { (k, v) -> putString(k, v) } },
+                        )
+                    }
+                }
     }
 }

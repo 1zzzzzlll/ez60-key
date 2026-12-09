@@ -40,6 +40,17 @@ WIDGET = {
     "ic_widget_unlock": "unlock-line",
     "ic_widget_find": "horn-2-line",
     "ic_widget_sync": "refresh-2-line",
+    "ic_widget_ac": "fan-line",
+    "ic_widget_flash": "low-beam-headlights-line",
+    "ic_widget_horn": "volume-line",
+    "ic_widget_window": "car-window-line",
+    "ic_widget_air": "wind-line",
+    "ic_widget_trunk": "zoom:trunk",
+    "ic_widget_roof": "sun-line",
+    "ic_widget_shield": "shield-line",
+    "ic_widget_defrost": "front-windshield-defroster-line",
+    "ic_widget_rear_defrost": "rear-windshield-defroster-line",
+    "ic_widget_charge": "charging-pile-line",
 }
 
 # Kotlin 名 -> (线性, 填充)。填充为 None 时 filled() 退回线性版。
@@ -341,8 +352,8 @@ def vector_xml(src: str, body: str) -> str:
 
 
 def main() -> None:
-    wanted = sorted({n for _, line, fill in ICONS for n in (line, fill) if n and n not in CUSTOM}
-                    | set(SHORTCUTS.values()) | set(NOTIFY.values()) | set(WIDGET.values()))
+    wanted = sorted(({n for _, line, fill in ICONS for n in (line, fill) if n}
+                     | set(SHORTCUTS.values()) | set(NOTIFY.values()) | set(WIDGET.values())) - set(CUSTOM))
     bodies = {**fetch(wanted), **CUSTOM}
     blocks = []
     pairs = []

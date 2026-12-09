@@ -1,9 +1,9 @@
 <resources>
     <string name="app_name">zoom</string>
     <string name="widget_small_label">电量卡</string>
-    <string name="widget_small_desc">电量 · 续航 · 锁车状态，点刷新向车辆请求</string>
+    <string name="widget_small_desc">电量 · 纯电/燃油续航 · 锁车状态，点刷新向车辆请求</string>
     <string name="widget_wide_label">控车卡</string>
-    <string name="widget_wide_desc">电量续航 + 锁车 / 解锁 / 寻车</string>
+    <string name="widget_wide_desc">电量 · 纯电/燃油续航 + 自定义快捷控车按钮</string>
     <string name="shortcut_lock">锁车</string>
     <string name="shortcut_lock_long">远程锁车</string>
     <string name="shortcut_unlock">解锁</string>

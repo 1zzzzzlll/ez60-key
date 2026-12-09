@@ -24,4 +24,5 @@ enum class ThemeMode { Light, Dark, System }
 data class Appearance(
     val themeMode: ThemeMode = ThemeMode.Dark,
     val paint: PaintId = PaintId.RedBt,
+    val widgetButtons: List<WidgetButton> = WidgetButton.Default,
 )

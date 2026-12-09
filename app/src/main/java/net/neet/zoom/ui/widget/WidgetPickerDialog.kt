@@ -10,9 +10,12 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -29,6 +32,9 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -38,36 +44,46 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import net.neet.zoom.core.designsystem.component.ZoomDialog
 import net.neet.zoom.core.designsystem.component.ZoomIcon
+import net.neet.zoom.core.designsystem.component.zoomChip
 import net.neet.zoom.core.designsystem.component.zoomClickable
 import net.neet.zoom.core.designsystem.icon.ZoomIcons
 import net.neet.zoom.core.designsystem.theme.ZoomTheme
 import net.neet.zoom.core.designsystem.theme.ZoomType
 import net.neet.zoom.core.designsystem.theme.num
+import net.neet.zoom.core.model.CarFeatures
+import net.neet.zoom.core.model.WidgetButton
 import net.neet.zoom.widget.WidgetPinner
 import net.neet.zoom.widget.WidgetPinner.State
 import net.neet.zoom.widget.renderWidget
 import kotlin.math.min
 
 /**
- * 「我的 → 桌面小组件」弹窗。点一张卡就发添加请求，结果就地显示在下面：
- * 等待桌面确认 / 已添加 / 桌面没响应（附引导）/ 缺「桌面快捷方式」权限（附引导）。
- * 状态都在 [WidgetPinner] 里，这里只负责画和把窗口焦点变化转给它。
+ * 「我的 → 桌面小组件」弹窗。点一张卡就发添加请求，下方可实时自定义 4×2 控车卡按钮。
+ * 窗口焦点变化由这里喂给 [WidgetPinner]，用来判定桌面是否弹出了添加确认框。
  */
 @Composable
-fun WidgetPickerDialog(onDismiss: () -> Unit) {
+fun WidgetPickerDialog(
+    buttons: List<WidgetButton> = WidgetButton.Default,
+    features: CarFeatures = CarFeatures.Empty,
+    onSaveButtons: (List<WidgetButton>) -> Unit = {},
+    onDismiss: () -> Unit,
+) {
     val c = ZoomTheme.colors
     val context = LocalContext.current
     val state by WidgetPinner.state.collectAsState()
+    val activeButtons = remember(buttons) { WidgetButton.normalize(buttons) }
 
     DisposableEffect(Unit) {
         WidgetPinner.reset()
@@ -85,23 +101,25 @@ fun WidgetPickerDialog(onDismiss: () -> Unit) {
         BasicText("桌面小组件", style = ZoomType.headline.copy(color = c.text))
         Spacer(Modifier.height(6.dp))
         BasicText(
-            "小组件显示的是 App 最近一次拉到的车况，点刷新才会向车辆请求。锁屏状态下解锁类操作会先要求解锁手机。",
+            "小组件优先显示最近同步的车况；点击车锁等开关按钮会先核对最新状态，锁屏下解锁类操作会要求先解锁手机。",
             style = ZoomType.caption.copy(color = c.text3),
         )
         Spacer(Modifier.height(8.dp))
         Column(Modifier.animateContentSize()) {
             WidgetOption(
                 wide = false,
+                buttons = activeButtons,
                 title = "2×2 电量卡",
-                subtitle = "电量 · 续航 · 锁车状态 · 刷新",
+                subtitle = "电量 · 纯电/燃油续航 · 锁车状态 · 刷新",
                 waiting = state == State.Waiting(false),
                 divider = false,
                 onClick = { pick(false) },
             )
             WidgetOption(
                 wide = true,
+                buttons = activeButtons,
                 title = "4×2 控车卡",
-                subtitle = "上面这些 + 锁车 / 解锁 / 寻车",
+                subtitle = activeButtons.joinToString(" · ") { it.title },
                 waiting = state == State.Waiting(true),
                 divider = true,
                 onClick = { pick(true) },
@@ -125,13 +143,282 @@ fun WidgetPickerDialog(onDismiss: () -> Unit) {
                 is State.Added -> PinStatus(ok = true, head = "已添加到桌面", tail = "，回桌面就能看到。")
                 State.Idle, is State.Waiting -> Unit
             }
+            Spacer(Modifier.height(10.dp))
+            Box(Modifier.fillMaxWidth().height(1.dp).background(c.line))
+            Spacer(Modifier.height(12.dp))
+            WidgetButtonCustomizer(
+                buttons = activeButtons,
+                features = features,
+                onSaveButtons = onSaveButtons,
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun WidgetButtonCustomizer(
+    buttons: List<WidgetButton>,
+    features: CarFeatures,
+    onSaveButtons: (List<WidgetButton>) -> Unit,
+) {
+    val c = ZoomTheme.colors
+    var replacingIndex by remember { mutableStateOf<Int?>(null) }
+    var hint by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(buttons.size) {
+        if (replacingIndex != null && replacingIndex !in buttons.indices) {
+            replacingIndex = null
+        }
+    }
+    val candidates = remember(features) { WidgetButton.available(features) }
+
+    Column(Modifier.fillMaxWidth()) {
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            BasicText(
+                "控车卡按钮（${buttons.size}/${WidgetButton.MAX_COUNT}）",
+                modifier = Modifier.weight(1f),
+                style = ZoomType.subhead.num().copy(color = c.text, fontWeight = FontWeight.SemiBold),
+            )
+            if (buttons != WidgetButton.Default) {
+                BasicText(
+                    "恢复默认",
+                    modifier = Modifier
+                        .zoomClickable {
+                            replacingIndex = null
+                            hint = null
+                            onSaveButtons(WidgetButton.Default)
+                        }
+                        .padding(horizontal = 4.dp, vertical = 2.dp),
+                    style = ZoomType.caption.copy(color = c.ink, fontWeight = FontWeight.SemiBold),
+                )
+            }
+        }
+        Spacer(Modifier.height(4.dp))
+        BasicText(
+            replacingIndex?.let { "点下方动作替换第 ${it + 1} 格，再点该行取消" }
+                ?: "点槽位可替换，点下方动作可增删（1~4 个），右侧可调顺序。",
+            style = ZoomType.caption.copy(color = if (replacingIndex != null) c.ink else c.text3),
+        )
+        Spacer(Modifier.height(10.dp))
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            buttons.forEachIndexed { index, btn ->
+                val selected = replacingIndex == index
+                val slotShape = RoundedCornerShape(ZoomTheme.dimens.rCtl)
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(slotShape)
+                        .background(if (selected) c.accentSoft else c.card2)
+                        .border(1.dp, if (selected) c.ink.copy(alpha = 0.45f) else c.line, slotShape)
+                        .clickable {
+                            hint = null
+                            replacingIndex = if (selected) null else index
+                        }
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(
+                        Modifier
+                            .size(22.dp)
+                            .clip(CircleShape)
+                            .background(if (selected) c.live else c.well),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        BasicText(
+                            "${index + 1}",
+                            style = ZoomType.caption.num().copy(
+                                color = if (selected) c.onLive else c.text2,
+                                fontWeight = FontWeight.Bold,
+                            ),
+                        )
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    ZoomIcon(
+                        btn.composeIcon(),
+                        Modifier.size(16.dp),
+                        if (selected) c.ink else c.text,
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Column(Modifier.weight(1f)) {
+                        BasicText(
+                            btn.title,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            style = ZoomType.subhead.copy(color = c.text, fontWeight = FontWeight.SemiBold),
+                        )
+                        BasicText(
+                            btn.subtitle,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            style = ZoomType.caption.copy(color = c.text3),
+                        )
+                    }
+                    Spacer(Modifier.width(6.dp))
+                    SlotActionText(
+                        text = "↑",
+                        enabled = index > 0,
+                        onClick = {
+                            val next = buttons.toMutableList()
+                            next[index] = next[index - 1].also { next[index - 1] = next[index] }
+                            if (replacingIndex == index) replacingIndex = index - 1
+                            else if (replacingIndex == index - 1) replacingIndex = index
+                            hint = null
+                            onSaveButtons(next)
+                        },
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    SlotActionText(
+                        text = "↓",
+                        enabled = index < buttons.lastIndex,
+                        onClick = {
+                            val next = buttons.toMutableList()
+                            next[index] = next[index + 1].also { next[index + 1] = next[index] }
+                            if (replacingIndex == index) replacingIndex = index + 1
+                            else if (replacingIndex == index + 1) replacingIndex = index
+                            hint = null
+                            onSaveButtons(next)
+                        },
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    SlotActionIcon(
+                        icon = ZoomIcons.Close,
+                        enabled = buttons.size > WidgetButton.MIN_COUNT,
+                        onClick = {
+                            replacingIndex = null
+                            hint = null
+                            onSaveButtons(buttons.toMutableList().apply { removeAt(index) })
+                        },
+                    )
+                }
+            }
+        }
+        Spacer(Modifier.height(12.dp))
+        BasicText("可用动作", style = ZoomType.caption.copy(color = c.text2))
+        Spacer(Modifier.height(8.dp))
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            candidates.forEach { btn ->
+                val inUse = btn in buttons
+                val chipShape = CircleShape
+                Row(
+                    Modifier
+                        .clip(chipShape)
+                        .background(if (inUse) c.accentSoft else c.card2)
+                        .border(1.dp, if (inUse) c.ink.copy(alpha = 0.42f) else c.line, chipShape)
+                        .clickable {
+                            val targetIdx = replacingIndex
+                            if (targetIdx != null && targetIdx in buttons.indices) {
+                                val next = buttons.toMutableList()
+                                val existingIdx = next.indexOf(btn)
+                                if (existingIdx == targetIdx) {
+                                    replacingIndex = null
+                                } else if (existingIdx >= 0) {
+                                    next[existingIdx] = next[targetIdx]
+                                    next[targetIdx] = btn
+                                    replacingIndex = null
+                                    hint = null
+                                    onSaveButtons(next)
+                                } else {
+                                    next[targetIdx] = btn
+                                    replacingIndex = null
+                                    hint = null
+                                    onSaveButtons(next)
+                                }
+                            } else if (inUse) {
+                                if (buttons.size > WidgetButton.MIN_COUNT) {
+                                    hint = null
+                                    onSaveButtons(buttons - btn)
+                                } else {
+                                    hint = "至少保留 1 个快捷按钮"
+                                }
+                            } else if (buttons.size < WidgetButton.MAX_COUNT) {
+                                hint = null
+                                onSaveButtons(buttons + btn)
+                            } else {
+                                hint = "最多放 4 个按钮，请先点上方某格再替换，或移除一个"
+                            }
+                        }
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    ZoomIcon(
+                        btn.composeIcon(),
+                        Modifier.size(13.dp),
+                        if (inUse) c.ink else c.text2,
+                    )
+                    Spacer(Modifier.width(5.dp))
+                    BasicText(
+                        btn.title,
+                        style = ZoomType.caption.copy(
+                            color = if (inUse) c.ink else c.text,
+                            fontWeight = if (inUse) FontWeight.SemiBold else FontWeight.Medium,
+                        ),
+                    )
+                }
+            }
+        }
+        hint?.let { msg ->
+            Spacer(Modifier.height(8.dp))
+            BasicText(msg, style = ZoomType.caption.copy(color = c.attn))
         }
     }
 }
 
 @Composable
+private fun SlotActionText(text: String, enabled: Boolean, onClick: () -> Unit) {
+    val c = ZoomTheme.colors
+    Box(
+        Modifier
+            .size(26.dp)
+            .zoomChip(c, ZoomTheme.dimens.rXs)
+            .then(if (enabled) Modifier.clickable(onClick = onClick) else Modifier)
+            .graphicsLayer { alpha = if (enabled) 1f else 0.35f },
+        contentAlignment = Alignment.Center,
+    ) {
+        BasicText(text, style = ZoomType.subhead.copy(color = c.text2))
+    }
+}
+
+@Composable
+private fun SlotActionIcon(icon: ImageVector, enabled: Boolean, onClick: () -> Unit) {
+    val c = ZoomTheme.colors
+    Box(
+        Modifier
+            .size(26.dp)
+            .zoomChip(c, ZoomTheme.dimens.rXs)
+            .then(if (enabled) Modifier.clickable(onClick = onClick) else Modifier)
+            .graphicsLayer { alpha = if (enabled) 1f else 0.35f },
+        contentAlignment = Alignment.Center,
+    ) {
+        ZoomIcon(icon, Modifier.size(13.dp), c.text2)
+    }
+}
+
+private fun WidgetButton.composeIcon(): ImageVector = when (this) {
+    WidgetButton.LockToggle -> ZoomIcons.Lock
+    WidgetButton.AirToggle -> ZoomIcons.Ac
+    WidgetButton.FindCar -> ZoomIcons.Find
+    WidgetButton.FlashLight -> ZoomIcons.Flash
+    WidgetButton.Whistle -> ZoomIcons.Horn
+    WidgetButton.WindowToggle -> ZoomIcons.Win
+    WidgetButton.WindowSlit -> ZoomIcons.Air
+    WidgetButton.TrunkToggle -> ZoomIcons.Trunk
+    WidgetButton.SunroofToggle -> ZoomIcons.Roof
+    WidgetButton.SentryToggle -> ZoomIcons.Shield
+    WidgetButton.FrontDefrost -> ZoomIcons.Defrost
+    WidgetButton.RearDefrost -> ZoomIcons.RearDefrost
+    WidgetButton.UnlockChargeGun -> ZoomIcons.Pile
+}
+
+@Composable
 private fun WidgetOption(
     wide: Boolean,
+    buttons: List<WidgetButton>,
     title: String,
     subtitle: String,
     waiting: Boolean,
@@ -150,7 +437,7 @@ private fun WidgetOption(
                 .padding(vertical = 12.dp, horizontal = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            WidgetThumb(wide)
+            WidgetThumb(wide, buttons)
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
                 BasicText(title, style = ZoomType.body.copy(color = c.text, fontWeight = FontWeight.SemiBold), maxLines = 1)
@@ -159,6 +446,7 @@ private fun WidgetOption(
                     if (waiting) "等待桌面确认…" else subtitle,
                     style = ZoomType.footnote.copy(color = c.text2, fontWeight = FontWeight.Normal),
                     maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
             Spacer(Modifier.width(8.dp))
@@ -180,10 +468,10 @@ private fun WidgetOption(
 
 /**
  * 缩略图直接把真的 RemoteViews 在 App 里 apply 一份，按桌面上的大小排好再整体缩小，
- * 和桌面上看到的是同一份布局、同一套配色。
+ * 和桌面上看到的是同一份布局、同一套配色、同一组自定义按钮。
  */
 @Composable
-private fun WidgetThumb(wide: Boolean) {
+private fun WidgetThumb(wide: Boolean, buttons: List<WidgetButton>) {
     val c = ZoomTheme.colors
     val w = if (wide) 346.dp else 166.dp
     val h = 170.dp
@@ -206,10 +494,16 @@ private fun WidgetThumb(wide: Boolean) {
         contentAlignment = Alignment.Center,
     ) {
         AndroidView(
-            factory = { ctx ->
-                val host = FrameLayout(ctx)
-                host.addView(renderWidget(ctx, wide, interactive = false).apply(ctx, host))
-                host
+            factory = { ctx -> FrameLayout(ctx) },
+            update = { host ->
+                val renderKey = Triple(wide, buttons, c.isDark)
+                if (host.tag != renderKey) {
+                    host.tag = renderKey
+                    host.removeAllViews()
+                    host.addView(
+                        renderWidget(host.context, wide, buttons = buttons, interactive = false).apply(host.context, host),
+                    )
+                }
             },
             modifier = Modifier
                 .requiredSize(w, h)

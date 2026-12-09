@@ -82,8 +82,22 @@
         android:layout_height="wrap_content"
         android:ellipsize="end"
         android:fontFamily="sans-serif-medium"
+        android:includeFontPadding="false"
         android:maxLines="1"
-        android:text="续航 — km"
+        android:text="纯电 — km"
+        android:textColor="@color/wg_text2"
+        android:textSize="11sp" />
+
+    <TextView
+        android:id="@+id/widget_range_oil"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="2dp"
+        android:ellipsize="end"
+        android:fontFamily="sans-serif-medium"
+        android:includeFontPadding="false"
+        android:maxLines="1"
+        android:text="燃油 — km"
         android:textColor="@color/wg_text2"
         android:textSize="11sp" />
 

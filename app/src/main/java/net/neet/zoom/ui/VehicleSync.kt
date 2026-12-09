@@ -34,6 +34,7 @@ import net.neet.zoom.data.AppearanceStore
 import net.neet.zoom.data.TripStore
 import net.neet.zoom.widget.WidgetSnapshot
 import net.neet.zoom.widget.pushWidgetSnapshot
+import net.neet.zoom.widget.toWidgetData
 
 /**
  * 车况这一路：拉 `car/data`、和乐观保持对账、落行程和小组件、控车后补读。
@@ -166,11 +167,13 @@ internal class VehicleSync(
         return scope.async { pull(ignoreHud = true, quiet = true) }.also { shared = it }
     }
 
-    /** 下发成功：界面先按目标态显示，并钉住到云端跟上。 */
+    /** 下发成功：界面先按目标态显示，并钉住到云端跟上，同时推送给桌面小组件。 */
     fun applied(request: ControlRequest) {
         val applied = state.value.vehicle.applyControl(request)
         hold = hold.pin(request, applied, System.currentTimeMillis())
         state.update { it.copy(vehicle = applied) }
+        val widget = widgetSnapshot()
+        scope.launch(Dispatchers.IO) { pushWidgetSnapshot(appContext, widget) }
     }
 
     /**
@@ -279,15 +282,8 @@ internal class VehicleSync(
     /** 桌面小组件只读缓存，所以每次拿到新车况都要顺手推一份过去。 */
     private fun widgetSnapshot(): WidgetSnapshot.Data {
         val s = state.value
-        val v = s.vehicle
-        return WidgetSnapshot.Data(
-            soc = v.socDsp,
-            rangeKm = v.totalRangeMile.toString(),
-            locked = v.doorsLocked,
-            charging = v.charging,
-            airOn = v.airOn,
+        return s.vehicle.toWidgetData(
             plate = s.session?.plate.orEmpty(),
-            updatedAt = System.currentTimeMillis(),
             signedIn = s.session != null,
         )
     }
@@ -324,6 +320,8 @@ internal class VehicleSync(
                 )
             }
         }
+        val widget = widgetSnapshot()
+        scope.launch(Dispatchers.IO) { pushWidgetSnapshot(appContext, widget) }
     }
 
     companion object {

@@ -40,7 +40,11 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.delay
 import net.neet.zoom.MainActivity
+import net.neet.zoom.core.model.AlertTarget
+import net.neet.zoom.core.model.ControlCmd
+import net.neet.zoom.core.model.ControlRequest
 import net.neet.zoom.core.blekey.BleLinkState
 import net.neet.zoom.core.common.Diag
 import net.neet.zoom.core.designsystem.component.LocalZoomOverlay
@@ -51,8 +55,6 @@ import net.neet.zoom.core.designsystem.component.ZoomOverlayLayer
 import net.neet.zoom.core.designsystem.theme.ZoomEase
 import net.neet.zoom.core.designsystem.theme.ZoomTheme
 import net.neet.zoom.core.designsystem.theme.ZoomType
-import net.neet.zoom.core.model.AlertTarget
-import net.neet.zoom.core.model.ControlCmd
 import net.neet.zoom.ui.climate.ClimateScreen
 import net.neet.zoom.ui.control.ControlAllScreen
 import net.neet.zoom.ui.energy.EnergyScreen
@@ -97,6 +99,8 @@ fun ZoomRoot(
     loginVm: LoginViewModel = hiltViewModel(),
     openShortcut: String? = null,
     onConsumedShortcut: () -> Unit = {},
+    pendingWidgetCmd: ControlRequest? = null,
+    onConsumedWidgetCmd: () -> Unit = {},
 ) {
     val app by appVm.state.collectAsStateWithLifecycle()
     val login by loginVm.state.collectAsStateWithLifecycle()
@@ -131,6 +135,23 @@ fun ZoomRoot(
             MainActivity.SHORTCUT_SEARCH -> appVm.requestControl(ControlCmd.RemoteSearchCar)
         }
         onConsumedShortcut()
+    }
+    LaunchedEffect(pendingWidgetCmd, loggedIn) {
+        val req = pendingWidgetCmd ?: return@LaunchedEffect
+        if (!loggedIn) return@LaunchedEffect
+        val km = context.getSystemService(KeyguardManager::class.java)
+        if (km?.isDeviceLocked == true) {
+            repeat(15) {
+                if (km.isDeviceLocked != true) return@repeat
+                delay(200)
+            }
+        }
+        if (km?.isDeviceLocked == true) {
+            appVm.toast("请先解锁手机")
+        } else {
+            appVm.requestControl(req.cmd, req.args)
+        }
+        onConsumedWidgetCmd()
     }
     val route: Route = when {
         !loggedIn -> Route.Login
@@ -518,7 +539,12 @@ fun ZoomRoot(
                 )
             }
             if (widgetPicker) {
-                WidgetPickerDialog(onDismiss = { widgetPicker = false })
+                WidgetPickerDialog(
+                    buttons = app.appearance.widgetButtons,
+                    features = app.features,
+                    onSaveButtons = appVm::setWidgetButtons,
+                    onDismiss = { widgetPicker = false },
+                )
             }
             ZoomOverlayLayer(overlays)
         }

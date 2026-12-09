@@ -111,9 +111,9 @@
             android:ellipsize="end"
             android:fontFamily="sans-serif-medium"
             android:includeFontPadding="false"
-            android:maxWidth="150dp"
+            android:maxWidth="210dp"
             android:maxLines="1"
-            android:text="续航 — km"
+            android:text="纯电 — km · 燃油 — km"
             android:textColor="@color/wg_text2"
             android:textSize="11sp" />
 
@@ -153,97 +153,148 @@
         android:layout_width="match_parent"
         android:layout_height="36dp"
         android:layout_gravity="bottom"
+        android:layout_marginStart="-3dp"
+        android:layout_marginEnd="-3dp"
         android:baselineAligned="false"
         android:orientation="horizontal">
 
         <LinearLayout
-            android:id="@+id/widget_lock"
+            android:id="@+id/widget_btn_0"
             android:layout_width="0dp"
             android:layout_height="match_parent"
+            android:layout_marginStart="3dp"
+            android:layout_marginEnd="3dp"
             android:layout_weight="1"
             android:background="@drawable/widget_btn"
             android:clickable="true"
-            android:contentDescription="锁车"
+            android:contentDescription="车锁"
             android:gravity="center"
-            android:orientation="horizontal">
+            android:orientation="horizontal"
+            android:paddingHorizontal="4dp">
 
             <ImageView
-                android:id="@+id/widget_lock_icon"
-                android:layout_width="17dp"
-                android:layout_height="17dp"
+                android:id="@+id/widget_btn_icon_0"
+                android:layout_width="16dp"
+                android:layout_height="16dp"
                 android:importantForAccessibility="no"
                 android:src="@drawable/ic_widget_lock"
                 android:tint="@color/wg_text" />
 
             <TextView
-                android:id="@+id/widget_lock_text"
+                android:id="@+id/widget_btn_text_0"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginStart="6dp"
+                android:layout_marginStart="5dp"
+                android:ellipsize="end"
                 android:fontFamily="sans-serif-medium"
-                android:text="锁车"
+                android:maxLines="1"
+                android:text="车锁"
                 android:textColor="@color/wg_text"
                 android:textSize="13sp" />
         </LinearLayout>
 
         <LinearLayout
-            android:id="@+id/widget_unlock"
+            android:id="@+id/widget_btn_1"
             android:layout_width="0dp"
             android:layout_height="match_parent"
-            android:layout_marginStart="8dp"
+            android:layout_marginStart="3dp"
+            android:layout_marginEnd="3dp"
             android:layout_weight="1"
             android:background="@drawable/widget_btn"
             android:clickable="true"
-            android:contentDescription="解锁"
+            android:contentDescription="空调"
             android:gravity="center"
-            android:orientation="horizontal">
+            android:orientation="horizontal"
+            android:paddingHorizontal="4dp">
 
             <ImageView
-                android:id="@+id/widget_unlock_icon"
-                android:layout_width="17dp"
-                android:layout_height="17dp"
+                android:id="@+id/widget_btn_icon_1"
+                android:layout_width="16dp"
+                android:layout_height="16dp"
                 android:importantForAccessibility="no"
-                android:src="@drawable/ic_widget_unlock"
+                android:src="@drawable/ic_widget_ac"
                 android:tint="@color/wg_text" />
 
             <TextView
-                android:id="@+id/widget_unlock_text"
+                android:id="@+id/widget_btn_text_1"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginStart="6dp"
+                android:layout_marginStart="5dp"
+                android:ellipsize="end"
                 android:fontFamily="sans-serif-medium"
-                android:text="解锁"
+                android:maxLines="1"
+                android:text="空调"
                 android:textColor="@color/wg_text"
                 android:textSize="13sp" />
         </LinearLayout>
 
         <LinearLayout
-            android:id="@+id/widget_find"
+            android:id="@+id/widget_btn_2"
             android:layout_width="0dp"
             android:layout_height="match_parent"
-            android:layout_marginStart="8dp"
+            android:layout_marginStart="3dp"
+            android:layout_marginEnd="3dp"
             android:layout_weight="1"
             android:background="@drawable/widget_btn"
             android:clickable="true"
             android:contentDescription="寻车"
             android:gravity="center"
-            android:orientation="horizontal">
+            android:orientation="horizontal"
+            android:paddingHorizontal="4dp">
 
             <ImageView
-                android:id="@+id/widget_find_icon"
-                android:layout_width="17dp"
-                android:layout_height="17dp"
+                android:id="@+id/widget_btn_icon_2"
+                android:layout_width="16dp"
+                android:layout_height="16dp"
                 android:importantForAccessibility="no"
                 android:src="@drawable/ic_widget_find"
                 android:tint="@color/wg_text" />
 
             <TextView
-                android:id="@+id/widget_find_text"
+                android:id="@+id/widget_btn_text_2"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginStart="6dp"
+                android:layout_marginStart="5dp"
+                android:ellipsize="end"
                 android:fontFamily="sans-serif-medium"
+                android:maxLines="1"
                 android:text="寻车"
+                android:textColor="@color/wg_text"
+                android:textSize="13sp" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:id="@+id/widget_btn_3"
+            android:layout_width="0dp"
+            android:layout_height="match_parent"
+            android:layout_marginStart="3dp"
+            android:layout_marginEnd="3dp"
+            android:layout_weight="1"
+            android:background="@drawable/widget_btn"
+            android:clickable="true"
+            android:contentDescription="闪灯"
+            android:gravity="center"
+            android:orientation="horizontal"
+            android:paddingHorizontal="4dp"
+            android:visibility="gone">
+
+            <ImageView
+                android:id="@+id/widget_btn_icon_3"
+                android:layout_width="16dp"
+                android:layout_height="16dp"
+                android:importantForAccessibility="no"
+                android:src="@drawable/ic_widget_flash"
+                android:tint="@color/wg_text" />
+
+            <TextView
+                android:id="@+id/widget_btn_text_3"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="5dp"
+                android:ellipsize="end"
+                android:fontFamily="sans-serif-medium"
+                android:maxLines="1"
+                android:text="闪灯"
                 android:textColor="@color/wg_text"
                 android:textSize="13sp" />
         </LinearLayout>

@@ -9,6 +9,7 @@ import net.neet.zoom.core.model.Appearance
 import net.neet.zoom.core.model.ChargePlan
 import net.neet.zoom.core.model.PaintId
 import net.neet.zoom.core.model.ThemeMode
+import net.neet.zoom.core.model.WidgetButton
 import net.neet.zoom.widget.refreshWidgets
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -30,6 +31,13 @@ class AppearanceStore @Inject constructor(
     fun setPaint(id: PaintId) {
         prefs.edit().putString("paint", id.asset).apply()
         _state.value = _state.value.copy(paint = id)
+        refreshWidgets(context, _state.value)
+    }
+
+    fun setWidgetButtons(buttons: List<WidgetButton>) {
+        val normalized = WidgetButton.normalize(buttons)
+        prefs.edit().putString("widget_buttons", WidgetButton.serializeList(normalized)).apply()
+        _state.value = _state.value.copy(widgetButtons = normalized)
         refreshWidgets(context, _state.value)
     }
 
@@ -98,6 +106,7 @@ class AppearanceStore @Inject constructor(
         return Appearance(
             themeMode = theme,
             paint = PaintId.fromId(prefs.getString("paint", PaintId.RedBt.asset)),
+            widgetButtons = WidgetButton.parseList(prefs.getString("widget_buttons", null)),
         )
     }
 }
