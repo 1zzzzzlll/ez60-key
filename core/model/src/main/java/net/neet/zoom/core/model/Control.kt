@@ -119,13 +119,57 @@ fun VehicleSnapshot.openAirArgs(extra: Map<String, String> = emptyMap()): Map<St
 private fun seatArg(p: Map<String, String>, official: String, short: String): Int? =
     (p[official] ?: p[short])?.toIntOrNull()
 
-/** 只回整度 + `0`。车况可能回 `LO` / `HI` / 带小数，一律就近取整到 18–32。 */
-fun splitAirTemperature(raw: String): Pair<String, String> {
+/**
+ * 解析车辆/空调有效温度（18..32），对车端无效占位值（如 `0`、`63.5`、`255` 等超界数值）返回 null，
+ * 并兼容 150..350 范围的 ×10 整数编码（如 `230` -> 23、`245` -> 25）。
+ */
+fun parseValidAirTemperature(raw: String): Int? {
     val t = raw.trim().trimEnd('°').trim()
-    if (t.equals("LO", true)) return "18" to "0"
-    if (t.equals("HI", true)) return "32" to "0"
-    val n = t.filter { it.isDigit() || it == '.' }.toDoubleOrNull() ?: return "24" to "0"
-    return Math.round(n).toInt().coerceIn(18, 32).toString() to "0"
+    if (t.isBlank()) return null
+    if (t.equals("LO", true)) return 18
+    if (t.equals("HI", true)) return 32
+    val clean = buildString {
+        var dotSeen = false
+        for (i in t.indices) {
+            val ch = t[i]
+            when {
+                ch.isDigit() -> append(ch)
+                ch == '.' && !dotSeen -> {
+                    dotSeen = true
+                    append(ch)
+                }
+                ch == '-' && isEmpty() -> append(ch)
+            }
+        }
+    }
+    var n = clean.toDoubleOrNull() ?: return null
+    if (n == 254.0 || n == 255.0) return null
+    if (n in 150.0..350.0) n /= 10.0
+    if (n < 14.0 || n > 36.0) return null
+    return Math.round(n).toInt().coerceIn(18, 32)
+}
+
+/** 只回整度 + `0`。车况可能回 `LO` / `HI` / 带小数 / 无效占位值，无效或缺失回落 `24`。 */
+fun splitAirTemperature(raw: String): Pair<String, String> =
+    (parseValidAirTemperature(raw) ?: 24).toString() to "0"
+
+/**
+ * 综合计算首页与空调页共用初始/同步温度：
+ * - 空调运行中优先使用有效设定温度，无效时回落车内温度与 24°；
+ * - 空调未开启时若服务端设定为无效值或默认 32° 占位，优先同步车内/外部环境温度。
+ */
+fun VehicleSnapshot.resolvedAirTemp(): Int {
+    val set = parseValidAirTemperature(airConditioningSetTemperature)
+    val cabin = parseValidAirTemperature(vehicleTemperature)
+    return if (airOn) {
+        set ?: cabin ?: 24
+    } else {
+        when {
+            set != null && set < 32 -> set
+            cabin != null -> cabin
+            else -> set ?: 24
+        }
+    }
 }
 
 fun VehicleSnapshot.withWindowsClosed(): VehicleSnapshot = copy(

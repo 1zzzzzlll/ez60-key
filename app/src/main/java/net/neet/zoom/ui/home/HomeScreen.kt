@@ -2,6 +2,7 @@ package net.neet.zoom.ui.home
 
 import android.os.SystemClock
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
@@ -19,6 +20,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -43,6 +45,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -71,6 +74,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
@@ -138,6 +142,7 @@ import net.neet.zoom.core.model.Session
 import net.neet.zoom.core.model.VehicleSnapshot
 import net.neet.zoom.core.model.WidgetButton
 import net.neet.zoom.core.model.applyControl
+import net.neet.zoom.core.model.resolvedAirTemp
 import net.neet.zoom.ui.paint.PaintSwatch
 import net.neet.zoom.ui.res.carDrawable
 import java.util.Locale
@@ -193,6 +198,21 @@ private fun buildBentoRows(modules: List<HomeModule>): List<BentoRowSpec> {
     return rows
 }
 
+private fun currentQuickRowSlot(modules: List<HomeModule>): Int {
+    val idx = modules.indexOf(HomeModule.Quick).coerceAtLeast(0)
+    return ((idx + 1) / 2).coerceIn(0, (modules.size - 1) / 2)
+}
+
+private fun assembleBentoOrder(nonQuick: List<HomeModule>, quickRowSlot: Int): List<HomeModule> {
+    val maxSlot = (nonQuick.size + 1) / 2
+    val insertAt = (quickRowSlot.coerceIn(0, maxSlot) * 2).coerceAtMost(nonQuick.size)
+    return buildList(nonQuick.size + 1) {
+        addAll(nonQuick.subList(0, insertAt))
+        add(HomeModule.Quick)
+        addAll(nonQuick.subList(insertAt, nonQuick.size))
+    }
+}
+
 @Composable
 fun HomeScreen(
     session: Session?,
@@ -221,6 +241,8 @@ fun HomeScreen(
     onReorderModules: (List<HomeModule>) -> Unit = {},
     onReorderQuick: (List<WidgetButton>) -> Unit = {},
     onEditQuick: () -> Unit = {},
+    acTemp: Int = vehicle.resolvedAirTemp(),
+    onAcTempChange: (Int) -> Unit = {},
     refreshing: Boolean = false,
     onRefresh: () -> Unit = {},
 ) {
@@ -330,11 +352,8 @@ fun HomeScreen(
         }
     }
 
-    // 首页空调调温防抖下发：先即时更新显示温度，停顿 700ms 后统一下发 OpenAir。
-    val currentAcTemp = remember(shown.airConditioningSetTemperature) {
-        parseC(shown.airConditioningSetTemperature)?.toInt()?.coerceIn(18, 32) ?: 24
-    }
-    var homeTemp by remember(currentAcTemp) { mutableIntStateOf(currentAcTemp) }
+    // 首页空调调温防抖下发：与空调二级页双向同步显示温度，停顿 700ms 后统一下发 OpenAir。
+    var homeTemp by remember(acTemp) { mutableIntStateOf(acTemp) }
     var tempStepSeq by remember { mutableIntStateOf(0) }
     val latestHomeTemp by rememberUpdatedState(homeTemp)
     LaunchedEffect(tempStepSeq) {
@@ -347,16 +366,34 @@ fun HomeScreen(
     val currentModules by rememberUpdatedState(appearance.homeModules)
 
     fun moveModule(mod: HomeModule, dir: Int) {
-        val list = currentModules.toMutableList()
-        val idx = list.indexOf(mod)
-        val next = idx + dir
-        if (idx in list.indices && next in list.indices) {
-            val tmp = list[idx]
-            list[idx] = list[next]
-            list[next] = tmp
-            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-            onReorderModules(list)
+        val list = currentModules
+        val nonQuick = list.filter { it != HomeModule.Quick }.toMutableList()
+        val quickSlot = currentQuickRowSlot(list)
+        val maxSlot = (nonQuick.size + 1) / 2
+        val updated = if (mod == HomeModule.Quick) {
+            val nextSlot = (quickSlot + dir).coerceIn(0, maxSlot)
+            if (nextSlot == quickSlot) return
+            assembleBentoOrder(nonQuick, nextSlot)
+        } else {
+            val nIdx = nonQuick.indexOf(mod)
+            if (nIdx !in nonQuick.indices) return
+            val nNext = nIdx + dir
+            when {
+                nNext in nonQuick.indices -> {
+                    val tmp = nonQuick[nIdx]
+                    nonQuick[nIdx] = nonQuick[nNext]
+                    nonQuick[nNext] = tmp
+                    assembleBentoOrder(nonQuick, quickSlot)
+                }
+                nIdx == 0 && dir < 0 && quickSlot == 0 -> assembleBentoOrder(nonQuick, 1)
+                nIdx == nonQuick.lastIndex && dir > 0 && quickSlot == maxSlot -> {
+                    assembleBentoOrder(nonQuick, (maxSlot - 1).coerceAtLeast(0))
+                }
+                else -> return
+            }
         }
+        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        onReorderModules(updated)
     }
 
     val listState = rememberLazyListState()
@@ -436,7 +473,9 @@ fun HomeScreen(
                                 onMoveNext = { moveModule(mod, 1) },
                                 onStepTemp = { delta ->
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    homeTemp = (homeTemp + delta).coerceIn(18, 32)
+                                    val next = (homeTemp + delta).coerceIn(18, 32)
+                                    homeTemp = next
+                                    onAcTempChange(next)
                                     tempStepSeq++
                                 },
                                 onToggleAc = { tapQuick(WidgetButton.AirToggle) },
@@ -477,6 +516,33 @@ fun HomeScreen(
                     )
                 }
             }
+        }
+
+        AnimatedVisibility(
+            visible = reorderMode,
+            enter = fadeIn(tween(220, easing = ZoomEase)) + slideInVertically(tween(240, easing = ZoomEase)) { it / 2 },
+            exit = fadeOut(tween(160)) + slideOutVertically(tween(180)) { it / 2 },
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .padding(
+                    start = 20.dp,
+                    end = 20.dp,
+                    bottom = (64f * d.uiScale.coerceIn(0.92f, 1.16f)).dp + 22.dp,
+                )
+                .zIndex(30f),
+        ) {
+            FloatingReorderBar(
+                onResetOrder = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    reorderMode = false
+                    onReorderModules(HomeModule.Default)
+                },
+                onDone = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    reorderMode = false
+                },
+            )
         }
     }
 }
@@ -568,7 +634,7 @@ private fun BentoModulesGrid(
         ).value
     }
 
-    val quickHeaderPx = with(density) { 48.dp.toPx() }
+    val quickHeaderPx = with(density) { 54.dp.toPx() }
     val minPairPx = with(density) { 120.dp.toPx().toInt() }
 
     Box(
@@ -592,6 +658,7 @@ private fun BentoModulesGrid(
 
                     draggingMod = hit
                     dragVisualPos = startRect.topLeft
+                    val grabOffsetY = (startOffset.y - startRect.top).coerceIn(0f, startRect.height)
                     lastSwapMs = SystemClock.uptimeMillis()
                     scope.launch { ghostPos.snapTo(startRect.topLeft) }
                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -609,34 +676,72 @@ private fun BentoModulesGrid(
                         val delta = change.positionChange()
                         if (delta != Offset.Zero) {
                             change.consume()
-                            dragVisualPos += delta
+                            dragVisualPos += if (hit == HomeModule.Quick) {
+                                Offset(delta.x * 0.15f, delta.y)
+                            } else {
+                                delta
+                            }
                             val now = SystemClock.uptimeMillis()
                             val curRect = targetRects[hit]
                             if (now - lastSwapMs >= 240L && curRect != null) {
-                                val dragCenter = dragVisualPos + Offset(curRect.width / 2f, curRect.height / 2f)
-                                val target = targetRects.entries.firstOrNull { (k, rect) ->
-                                    if (k == hit) return@firstOrNull false
-                                    val padX = rect.width * 0.15f
-                                    val padY = rect.height * 0.15f
-                                    val inner = Rect(
-                                        left = rect.left + padX,
-                                        top = rect.top + padY,
-                                        right = rect.right - padX,
-                                        bottom = rect.bottom - padY,
-                                    )
-                                    inner.contains(dragCenter)
-                                }?.key
-                                if (target != null) {
-                                    val list = latestModules.toMutableList()
-                                    val fromIdx = list.indexOf(hit)
-                                    val toIdx = list.indexOf(target)
-                                    if (fromIdx in list.indices && toIdx in list.indices && fromIdx != toIdx) {
-                                        val moved = list.removeAt(fromIdx)
-                                        list.add(toIdx, moved)
-                                        lastSwapMs = now
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        latestOnReorder(list)
+                                val rows = buildBentoRows(latestModules)
+                                val nonQuick = latestModules.filter { it != HomeModule.Quick }
+                                val updated = if (hit == HomeModule.Quick) {
+                                    // 整行模块按手指当前 Y 落入哪一双列行带判定，不受两张半卡中间间隙及卡片高度差影响
+                                    val dragPointerY = dragVisualPos.y + grabOffsetY
+                                    val targetRowIdx = rows.indexOfFirst { row ->
+                                        if (row !is BentoRowSpec.PairRow) return@indexOfFirst false
+                                        val rowRects = row.items.mapNotNull { targetRects[it] }
+                                        if (rowRects.isEmpty()) return@indexOfFirst false
+                                        val top = rowRects.minOf { it.top }
+                                        val bottom = rowRects.maxOf { it.bottom }
+                                        val padY = (bottom - top) * 0.15f
+                                        dragPointerY in (top + padY)..(bottom - padY)
                                     }
+                                    if (targetRowIdx >= 0) {
+                                        assembleBentoOrder(nonQuick, targetRowIdx)
+                                    } else {
+                                        null
+                                    }
+                                } else {
+                                    val dragCenter = dragVisualPos + Offset(curRect.width / 2f, curRect.height / 2f)
+                                    val target = targetRects.entries.firstOrNull { (k, rect) ->
+                                        if (k == hit) return@firstOrNull false
+                                        val padX = rect.width * 0.15f
+                                        val padY = rect.height * 0.15f
+                                        Rect(
+                                            left = rect.left + padX,
+                                            top = rect.top + padY,
+                                            right = rect.right - padX,
+                                            bottom = rect.bottom - padY,
+                                        ).contains(dragCenter)
+                                    }?.key
+                                    when {
+                                        target == HomeModule.Quick -> {
+                                            val hitRowIdx = rows.indexOfFirst {
+                                                it is BentoRowSpec.PairRow && hit in it.items
+                                            }
+                                            if (hitRowIdx >= 0) assembleBentoOrder(nonQuick, hitRowIdx) else null
+                                        }
+                                        target != null -> {
+                                            val list = nonQuick.toMutableList()
+                                            val fromIdx = list.indexOf(hit)
+                                            val toIdx = list.indexOf(target)
+                                            if (fromIdx in list.indices && toIdx in list.indices && fromIdx != toIdx) {
+                                                val moved = list.removeAt(fromIdx)
+                                                list.add(toIdx, moved)
+                                                assembleBentoOrder(list, currentQuickRowSlot(latestModules))
+                                            } else {
+                                                null
+                                            }
+                                        }
+                                        else -> null
+                                    }
+                                }
+                                if (updated != null && updated != latestModules) {
+                                    lastSwapMs = now
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    latestOnReorder(updated)
                                 }
                             }
                         }
@@ -1731,7 +1836,11 @@ private fun QuickModuleCard(
             BasicText("快捷控车", style = ZoomType.subhead.copy(color = c.text2, fontWeight = FontWeight.SemiBold))
             Spacer(Modifier.width(8.dp))
             BasicText(
-                if (isModuleDragging) "拖动模块换位中" else "长按可拖拽",
+                when {
+                    isModuleDragging -> "上下拖动整行换位"
+                    reorderMode -> "长按此卡上下拖动"
+                    else -> "长按标题/按钮拖拽"
+                },
                 style = ZoomType.caption.copy(color = if (isModuleDragging) c.ink else c.text3),
             )
             Spacer(Modifier.weight(1f))
@@ -2265,7 +2374,7 @@ private fun BentoModuleCard(
                             BasicText("−", style = ZoomType.subhead.copy(color = c.text, fontWeight = FontWeight.Bold))
                         }
                         BasicText(
-                            if (v.airOn) "${homeTemp}°" else "${v.vehicleTemperature.ifBlank { "$homeTemp" }}°",
+                            "${homeTemp}°",
                             style = ZoomType.title2.num().copy(
                                 color = if (v.airOn) c.ink else c.text,
                                 fontSize = 21.sp,
@@ -2287,7 +2396,8 @@ private fun BentoModuleCard(
                     EnergyTrackBar(if (v.airOn) pct else 0.35f, if (v.airOn) c.live else c.text3.copy(alpha = 0.45f), c.well, Modifier.fillMaxWidth())
                     Spacer(Modifier.height(6.dp))
                     BasicText(
-                        if (v.airOn) "空调 · 净化${if (v.purifierOn) "开" else "关"}" else "空调 · 已关闭",
+                        if (v.airOn) "空调 · 净化${if (v.purifierOn) "开" else "关"}"
+                        else v.vehicleTemperature.takeIf { it.isNotBlank() }?.let { "空调关 · 车内 ${it}°" } ?: "空调 · 已关闭",
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         style = ZoomType.caption.copy(color = c.text2),
@@ -2567,6 +2677,71 @@ private fun ReorderArrows(
 }
 
 @Composable
+private fun FloatingReorderBar(
+    onResetOrder: () -> Unit,
+    onDone: () -> Unit,
+) {
+    val c = ZoomTheme.colors
+    val shape = CircleShape
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .shadow(
+                elevation = 14.dp,
+                shape = shape,
+                ambientColor = Color.Black.copy(alpha = if (c.isDark) 0.42f else 0.14f),
+                spotColor = Color.Black.copy(alpha = if (c.isDark) 0.50f else 0.18f),
+            )
+            .clip(shape)
+            .background(c.bar)
+            .border(1.dp, c.accentRim, shape)
+            .padding(horizontal = 14.dp, vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Box(
+            Modifier
+                .size(6.dp)
+                .clip(CircleShape)
+                .background(c.ink),
+        )
+        BasicText(
+            "长按拖动调整排序",
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+            style = ZoomType.caption.copy(color = c.text2, fontWeight = FontWeight.Medium),
+        )
+        Box(
+            Modifier
+                .clip(CircleShape)
+                .background(c.well)
+                .border(1.dp, c.line, CircleShape)
+                .clickable(onClick = onResetOrder)
+                .padding(horizontal = 12.dp, vertical = 6.dp),
+        ) {
+            BasicText(
+                "默认",
+                style = ZoomType.caption.copy(color = c.text2, fontWeight = FontWeight.Medium),
+            )
+        }
+        Box(
+            Modifier
+                .clip(CircleShape)
+                .background(c.accentSoft)
+                .border(1.dp, c.ink, CircleShape)
+                .clickable(onClick = onDone)
+                .padding(horizontal = 13.dp, vertical = 6.dp),
+        ) {
+            BasicText(
+                "完成排序",
+                style = ZoomType.caption.copy(color = c.ink, fontWeight = FontWeight.SemiBold),
+            )
+        }
+    }
+}
+
+@Composable
 private fun ModuleReorderFooter(
     reorderMode: Boolean,
     onToggleReorder: () -> Unit,
@@ -2636,14 +2811,6 @@ private fun chargeNote(v: VehicleSnapshot): String = when {
     v.chargeReserveOn -> "预约 ${v.chargeWindowText}"
     v.chargeWindowText.isNotBlank() -> "未启用 · ${v.chargeWindowText}"
     else -> "未预约充电"
-}
-
-private fun parseC(raw: String): Float? {
-    val t = raw.trim().trimEnd('°').trim()
-    if (t.isBlank()) return null
-    if (t.equals("LO", true)) return 18f
-    if (t.equals("HI", true)) return 32f
-    return t.filter { it.isDigit() || it == '.' }.toFloatOrNull()
 }
 
 private fun formatPower(raw: String): String? {

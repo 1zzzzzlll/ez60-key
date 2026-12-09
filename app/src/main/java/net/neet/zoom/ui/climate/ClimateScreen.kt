@@ -57,8 +57,10 @@ import net.neet.zoom.core.model.VehicleSnapshot
 import net.neet.zoom.core.model.WorkDays
 import net.neet.zoom.core.model.parseHm
 import net.neet.zoom.core.model.reserveAirArgs
+import net.neet.zoom.core.model.resolvedAirTemp
 import net.neet.zoom.core.model.weeksLabel
 import kotlin.math.abs
+import kotlin.math.roundToInt
 
 /**
  * 座椅指令每次只携带被修改的那一侧，加热和通风共用 `lfSeatStatus` / `rfSeatStatus`，靠 cmd 区分。
@@ -88,11 +90,13 @@ private fun SeatRow(
 fun ClimateScreen(
     vehicle: VehicleSnapshot,
     onBack: () -> Unit,
+    syncedTemp: Int = vehicle.resolvedAirTemp(),
+    onTempChange: (Int) -> Unit = {},
     onCmd: (ControlCmd, Map<String, String>) -> Unit,
 ) {
     val c = ZoomTheme.colors
     val on = vehicle.airOn
-    val remote = parseAirTemp(vehicle.airConditioningSetTemperature)
+    val remote = syncedTemp.toFloat()
     var temp by remember { mutableFloatStateOf(remote) }
     var touched by remember { mutableStateOf(false) }
     var planEditor by remember { mutableStateOf(false) }
@@ -101,6 +105,7 @@ fun ClimateScreen(
     val onCmdState = rememberUpdatedState(onCmd)
     val onState = rememberUpdatedState(on)
     val remoteState = rememberUpdatedState(remote)
+    val onTempChangeState = rememberUpdatedState(onTempChange)
 
     LaunchedEffect(remote) {
         if (!touched || abs(remote - temp) < 0.5f) {
@@ -123,6 +128,7 @@ fun ClimateScreen(
     fun sendTemp(v: Float, waitMs: Long) {
         touched = true
         temp = v
+        onTempChangeState.value(snapAirTemp(v).roundToInt())
         if (abs(v - remoteState.value) < 0.5f) return
         sendLater(waitMs)
     }
@@ -139,6 +145,7 @@ fun ClimateScreen(
                         onValueChange = {
                             touched = true
                             temp = it
+                            onTempChangeState.value(snapAirTemp(it).roundToInt())
                         },
                         onCommit = { v -> sendTemp(v, waitMs = 0) },
                         onStepCommit = { v -> sendTemp(v, waitMs = 1000) },

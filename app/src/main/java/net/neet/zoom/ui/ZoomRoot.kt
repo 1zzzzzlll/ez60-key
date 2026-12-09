@@ -27,6 +27,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -45,6 +46,7 @@ import net.neet.zoom.MainActivity
 import net.neet.zoom.core.model.AlertTarget
 import net.neet.zoom.core.model.ControlCmd
 import net.neet.zoom.core.model.ControlRequest
+import net.neet.zoom.core.model.resolvedAirTemp
 import net.neet.zoom.core.blekey.BleLinkState
 import net.neet.zoom.core.common.Diag
 import net.neet.zoom.core.designsystem.component.LocalZoomOverlay
@@ -244,6 +246,8 @@ fun ZoomRoot(
                 lifecycleOwner.lifecycle.addObserver(observer)
                 onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
             }
+            val resolvedAcTemp = app.vehicle.resolvedAirTemp()
+            var syncedAcTemp by remember(resolvedAcTemp) { mutableIntStateOf(resolvedAcTemp) }
             AnimatedContent(
                 targetState = route,
                 modifier = Modifier.fillMaxSize(),
@@ -305,6 +309,8 @@ fun ZoomRoot(
                                 onReorderModules = appVm::setHomeModules,
                                 onReorderQuick = appVm::setQuickButtons,
                                 onEditQuick = { appVm.openSheet(SheetContent.QuickEditor) },
+                                acTemp = syncedAcTemp,
+                                onAcTempChange = { syncedAcTemp = it },
                                 refreshing = app.refreshing,
                                 onRefresh = appVm::refreshNow,
                             )
@@ -372,7 +378,12 @@ fun ZoomRoot(
                 }
                 else -> Box(Modifier.fillMaxSize().statusBarsPadding()) {
                     when (r) {
-                        Route.Climate -> ClimateScreen(app.vehicle, nav::back) { cmd, args ->
+                        Route.Climate -> ClimateScreen(
+                            vehicle = app.vehicle,
+                            onBack = nav::back,
+                            syncedTemp = syncedAcTemp,
+                            onTempChange = { syncedAcTemp = it },
+                        ) { cmd, args ->
                             appVm.requestControl(cmd, args)
                         }
                         Route.ControlAll -> ControlAllScreen(

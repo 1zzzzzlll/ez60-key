@@ -66,8 +66,8 @@ private val WING_STAGE_BG = Color(0xFF0A0B0F)
 private val WING_GLOW = Color(0xFFF3F6FF)
 private const val EGG_TAPS = 5
 private const val EGG_WINDOW_MS = 1_500L
-private const val REPO_DISPLAY = "github.com/NEETLee/zoom"
-private const val REPO_URL = "https://github.com/NEETLee/zoom"
+private const val REPO_DISPLAY = "github.com/1zzzzzlll/ez60-key"
+private const val REPO_URL = "https://github.com/1zzzzzlll/ez60-key"
 
 /**
  * 「我的」页底部版本号彩蛋：1.5 秒内连点 5 次点亮光之翼署名铭牌。
