@@ -12,40 +12,54 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.wear.compose.foundation.pager.HorizontalPager
 import androidx.wear.compose.foundation.pager.rememberPagerState
 import androidx.wear.compose.foundation.rotary.RotaryScrollableDefaults
-import androidx.wear.compose.material3.AnimatedPage
 import androidx.wear.compose.material3.HorizontalPagerScaffold
 import androidx.wear.compose.material3.Icon
 import androidx.wear.compose.material3.IconButton
 import androidx.wear.compose.material3.MaterialTheme
 import androidx.wear.compose.material3.PagerScaffoldDefaults
 import androidx.wear.compose.material3.Text
+import kotlinx.coroutines.flow.first
 import net.neet.zoom.core.model.ControlCmd
 import net.neet.zoom.core.model.ControlRequest
 import net.neet.zoom.core.model.HudStage
 import net.neet.zoom.core.model.HudState
 
+private const val MainPageCount = 3
+
 @Composable
 internal fun MainScreen(state: WatchUiState, vm: WatchViewModel) {
-    val pagerState = rememberPagerState(pageCount = { 3 })
+    val pagerState = rememberPagerState(pageCount = { MainPageCount })
+    var keepPages by remember(pagerState) { mutableStateOf(false) }
+    LaunchedEffect(pagerState) {
+        // 首屏只加载当前页；完成第一次翻页后再保留三个固定页面。
+        snapshotFlow { pagerState.settledPage }.first { it != 0 }
+        keepPages = true
+    }
     HorizontalPagerScaffold(pagerState = pagerState) {
         HorizontalPager(
             state = pagerState,
+            beyondViewportPageCount = if (keepPages) MainPageCount - 1 else 0,
             flingBehavior = PagerScaffoldDefaults.snapWithSpringFlingBehavior(state = pagerState),
             // 不设的话表圈和表冠的转动会留给页内内容，不会翻页。
             rotaryScrollableBehavior = RotaryScrollableDefaults.snapBehavior(pagerState = pagerState),
         ) { page ->
-            AnimatedPage(pageIndex = page, pagerState = pagerState) {
-                when (page) {
-                    0 -> CarPage(state, vm)
-                    1 -> ClimatePage(state, vm)
-                    else -> BodyPage(state, vm)
-                }
+            // 横向位移已经提供翻页动效，滑动期间不再额外缩放、遮罩页面。
+            when (page) {
+                0 -> CarPage(state, vm)
+                1 -> ClimatePage(state, vm)
+                else -> BodyPage(state, vm)
             }
         }
     }

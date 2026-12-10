@@ -8,14 +8,13 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
@@ -44,7 +43,6 @@ import androidx.wear.compose.material3.CircularProgressIndicator
 import androidx.wear.compose.material3.ColorScheme
 import androidx.wear.compose.material3.FilledTonalButton
 import androidx.wear.compose.material3.Icon
-import androidx.wear.compose.material3.LocalTextStyle
 import androidx.wear.compose.material3.MaterialTheme
 import androidx.wear.compose.material3.ScreenScaffold
 import androidx.wear.compose.material3.Text
@@ -186,9 +184,8 @@ fun WatchActionButton(
     modifier: Modifier = Modifier,
     secondaryLabel: String? = null,
     active: Boolean = false,
-    onLongClick: (() -> Unit)? = null,
-    textStyle: TextStyle? = null,
-    iconSize: Dp? = null,
+    textStyle: TextStyle = MaterialTheme.typography.labelMedium,
+    iconSize: Dp = 24.dp,
 ) {
     val colors = if (active) {
         ButtonDefaults.buttonColors()
@@ -198,18 +195,32 @@ fun WatchActionButton(
     Button(
         onClick = onClick,
         modifier = modifier.fillMaxWidth(),
-        onLongClick = onLongClick,
         colors = colors,
-        icon = {
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
             Icon(
                 imageVector = icon,
                 contentDescription = null,
-                modifier = if (iconSize == null) Modifier else Modifier.size(iconSize),
+                modifier = Modifier.size(iconSize),
+                tint = colors.iconColor,
             )
-        },
-        label = { Text(text = label, maxLines = 1, style = textStyle ?: LocalTextStyle.current) },
-        secondaryLabel = secondaryLabel?.let { text -> { Text(text = text, maxLines = 1) } },
-    )
+            Column {
+                Text(text = label, style = textStyle, maxLines = 1)
+                if (secondaryLabel != null) {
+                    Text(
+                        text = secondaryLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.secondaryContentColor,
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
+    }
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -265,19 +276,18 @@ fun WatchIcon(icon: ImageVector, size: Dp, modifier: Modifier = Modifier) {
 
 @Composable
 fun WatchPage(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
-    BoxWithConstraints(modifier = modifier.fillMaxSize()) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .verticalScroll(rememberScrollState())
-                // 可滚动的内容不受页面高度约束，不补最小高度的话 [Arrangement.Center] 不起作用，短内容会贴着表盘上沿。
-                .heightIn(min = maxHeight)
-                .padding(horizontal = 16.dp, vertical = 14.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center,
-            content = content,
-        )
-    }
+    Column(
+        modifier = Modifier
+            .clip(CircleShape)
+            .then(modifier)
+            // 滚动层保留最小高度，所以短内容仍然居中，超出表盘的内容仍可滚动。
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+        content = content,
+    )
 }
 
 @Composable
