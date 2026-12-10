@@ -109,6 +109,44 @@ class VehicleRepository @Inject constructor(
         Outcome.Ok(merged.withGeocodedAddressIfNeeded())
     }
 
+    /**
+     * 只取车况主体，不带定位和预约任务，也不做逆地理编码。
+     * 手表经手机转发联网时带宽很低，状态卡用不上这三份数据。
+     */
+    suspend fun refreshCore(): Outcome<VehicleSnapshot> {
+        val session = store.current() ?: return Outcome.Err("未登录")
+        if (session.token.isBlank() || session.carId.isBlank()) {
+            return Outcome.Err("未绑定车辆")
+        }
+        if (session.useMqttCondition) {
+            return when (val m = mqtt.fetchCondition(session)) {
+                is Outcome.Ok -> Outcome.Ok(mapCondition(m.value, fromMqtt = true))
+                is Outcome.Err -> m
+            }
+        }
+        val httpRes = client.postForm(
+            "/app-third/api/car/data",
+            mapOf(
+                "carId" to session.carId,
+                "token" to session.token,
+                "keys" to "*",
+                // 网关要求固定传 "0"
+                "isNev" to "0",
+            ),
+        )
+        return when (httpRes) {
+            is Outcome.Ok -> Outcome.Ok(mapCondition(httpRes.value, fromMqtt = false))
+            is Outcome.Err -> {
+                // 与 refresh() 一致：HTTP 没有车况数据时改走 VDP MQTT。
+                if (httpRes.code != "1" || !session.iovReady) return httpRes
+                when (val m = mqtt.fetchCondition(session)) {
+                    is Outcome.Ok -> Outcome.Ok(mapCondition(m.value, fromMqtt = true))
+                    is Outcome.Err -> m
+                }
+            }
+        }
+    }
+
     private suspend fun fetchLocation(session: Session): Outcome<JsonObject> = client.get(
         "/app-third/api/car/location",
         mapOf("token" to session.token, "carId" to session.carId, "mapType" to "GCJ02"),

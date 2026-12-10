@@ -151,10 +151,29 @@ keyAlias=your_key_alias
 keyPassword=your_key_password
 ```
 
+## 手表端（Wear OS）
+
+仓库内同时包含一个可以独立安装到 Wear OS 3.0 及以上手表的应用（模块 `wear`），支持开闭锁、开关空调与调温、开关尾门、寻车、哨兵模式开关。近车时优先使用蓝牙数字钥匙，否则自动改走云端控车。
+
+```bash
+# 构建手表端调试包
+./gradlew :wear:assembleDebug
+
+# 构建手表端正式包（未配置签名凭据时输出未签名包）
+./gradlew :wear:assembleRelease
+```
+
+- 安装：在手表上开启无线调试，用 `adb connect <手表的 IP:端口>` 连接后执行 `adb install -r wear/build/outputs/apk/debug/wear-debug.apk`；电脑同时连着多台设备时，在命令中加 `-s <设备>` 指定手表。也可以通过 Android Studio 选择手表设备直接运行。
+- 登录：在手表上输入手机号和短信验证码；或在手机应用的「设置 → 同步登录态到手表」同步。同步功能要求手表和手机都有 Google Play 服务。
+- 签名：手表应用与手机应用的包名相同；两者之间的登录态同步要求签名也相同，调试包只能与调试包同步，正式包只能与正式包同步。正式包使用与手机端相同的根目录 `keystore.properties` 签名。
+- 主题色：手表默认跟随手机应用的主题颜色，也可以在手表的「设置 → 主题色」中手动选择。颜色跟随同样要求手表和手机都有 Google Play 服务。
+- 更新：打开手表的「设置」页时会自动检查新版本（六小时内不重复），也可以点「检查更新」。发现新版本后点「下载更新」，手表从本项目的 GitHub 发布页下载安装包并校验，再由系统弹出确认框，点「更新」即完成安装，登录状态和设置都保留。第一次更新前，需要先在系统页面允许本应用「安装未知应用」。调试包可以用 `-PupdateBaseUrl=<地址>`（如 `./gradlew :wear:assembleDebug -PupdateBaseUrl=http://127.0.0.1:8765`）把更新检查指向本机的测试服务器。
+
 ## 模块结构
 
 ```text
 ├── app                 # Jetpack Compose UI、Cockpit Studio 控制台、ViewModel、桌面小组件与后台任务
+├── wear                # Wear OS 手表端应用：登录、控车界面、数字键盘
 └── core
     ├── common          # 通用结果封装与本地诊断日志
     ├── model           # 车况、健康、控车、外观配置、场景与会话领域模型
@@ -167,10 +186,6 @@ keyPassword=your_key_password
     ├── bt              # 蓝牙家充桩通信支持
     └── wearsync        # 手机与手表之间的登录态同步
 ```
-
-## 手表端（Wear OS）
-
-手表端应用的代码位于分支 [`wear-os-app`](https://github.com/1zzzzzlll/ez60-key/tree/wear-os-app)，介绍和构建方法见该分支的 README，安装包见 [Releases](https://github.com/1zzzzzlll/ez60-key/releases) 中以 `watch-v` 开头的版本。手机端通过「设置 → 同步登录态到手表」把登录态同步到手表，要求手表和手机都有 Google Play 服务，并且两端安装的包签名一致。
 
 ## 隐私与声明
 

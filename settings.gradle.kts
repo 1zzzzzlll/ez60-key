@@ -27,5 +27,6 @@ include(
     ":core:control",
     ":core:blekey",
     ":core:bt",
+    ":wear",
     ":core:wearsync",
 )

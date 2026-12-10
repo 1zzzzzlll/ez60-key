@@ -13,6 +13,8 @@ activityCompose = "1.9.3"
 securityCrypto = "1.1.0-alpha06"
 coreKtx = "1.15.0"
 work = "2.10.2"
+wearCompose = "1.5.0"
+composeForWear = "1.8.2"
 playServicesWearable = "19.0.0"
 
 [libraries]
@@ -48,6 +50,10 @@ androidx-webkit = { group = "androidx.webkit", name = "webkit", version = "1.12.
 androidx-work-runtime-ktx = { group = "androidx.work", name = "work-runtime-ktx", version.ref = "work" }
 
 kotlin-test = { group = "org.jetbrains.kotlin", name = "kotlin-test-junit", version.ref = "kotlin" }
+wear-compose-material3 = { group = "androidx.wear.compose", name = "compose-material3", version.ref = "wearCompose" }
+compose-wear-ui = { group = "androidx.compose.ui", name = "ui", version.ref = "composeForWear" }
+compose-wear-foundation = { group = "androidx.compose.foundation", name = "foundation", version.ref = "composeForWear" }
+compose-wear-runtime = { group = "androidx.compose.runtime", name = "runtime", version.ref = "composeForWear" }
 kotlinx-coroutines-test = { group = "org.jetbrains.kotlinx", name = "kotlinx-coroutines-test", version.ref = "coroutines" }
 play-services-wearable = { group = "com.google.android.gms", name = "play-services-wearable", version.ref = "playServicesWearable" }
 kotlinx-coroutines-play-services = { group = "org.jetbrains.kotlinx", name = "kotlinx-coroutines-play-services", version.ref = "coroutines" }
