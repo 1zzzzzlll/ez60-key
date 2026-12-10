@@ -31,6 +31,7 @@ sealed interface InstallEvent {
 
 interface WatchUpdater {
     val events: SharedFlow<InstallEvent>
+    val unavailableMessage: String?
 
     suspend fun check(): Outcome<WatchRelease?>
 
@@ -116,6 +117,7 @@ class PackageWatchUpdater @Inject constructor(
 
     private val _events = MutableSharedFlow<InstallEvent>(extraBufferCapacity = 16)
     override val events: SharedFlow<InstallEvent> = _events.asSharedFlow()
+    override val unavailableMessage: String? = endpoints.unavailableMessage(BuildConfig.DEBUG)
 
     @Volatile
     private var activeInstall: ActiveInstall? = null
@@ -127,7 +129,8 @@ class PackageWatchUpdater @Inject constructor(
     @Volatile
     private var foreground = false
 
-    override suspend fun check(): Outcome<WatchRelease?> = fetcher.check()
+    override suspend fun check(): Outcome<WatchRelease?> =
+        unavailableMessage?.let { Outcome.Err(it) } ?: fetcher.check()
 
     override fun canInstall(): Boolean = context.packageManager.canRequestPackageInstalls()
 

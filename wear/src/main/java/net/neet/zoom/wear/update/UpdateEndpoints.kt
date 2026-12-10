@@ -1,6 +1,9 @@
 package net.neet.zoom.wear.update
 
 data class UpdateEndpoints(val apiUrl: String, val downloadPrefix: String, val mirrors: List<String>) {
+    internal fun unavailableMessage(debuggable: Boolean): String? =
+        if (debuggable && this == GitHub) "表测版请通过 ADB 更新；正式版请打开「zoom」。" else null
+
     companion object {
         val GitHub = UpdateEndpoints(
             apiUrl = "https://api.github.com/repos/1zzzzzlll/ez60-key/releases?per_page=30",

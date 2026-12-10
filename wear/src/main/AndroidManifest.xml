@@ -31,12 +31,49 @@
         <activity
             android:name=".MainActivity"
             android:exported="true"
+            android:windowSoftInputMode="adjustResize"
             android:launchMode="singleTop">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <service
+            android:name=".tile.UnlockTileService"
+            android:exported="true"
+            android:icon="@drawable/ic_tile_unlock"
+            android:label="@string/tile_unlock_name"
+            android:permission="com.google.android.wearable.permission.BIND_TILE_PROVIDER">
+            <intent-filter>
+                <action android:name="androidx.wear.tiles.action.BIND_TILE_PROVIDER" />
+            </intent-filter>
+            <meta-data android:name="androidx.wear.tiles.PREVIEW" android:resource="@drawable/tile_preview_unlock" />
+        </service>
+
+        <service
+            android:name=".tile.ControlsTileService"
+            android:exported="true"
+            android:icon="@drawable/ic_tile_find"
+            android:label="@string/tile_controls_name"
+            android:permission="com.google.android.wearable.permission.BIND_TILE_PROVIDER">
+            <intent-filter>
+                <action android:name="androidx.wear.tiles.action.BIND_TILE_PROVIDER" />
+            </intent-filter>
+            <meta-data android:name="androidx.wear.tiles.PREVIEW" android:resource="@drawable/tile_preview_controls" />
+        </service>
+
+        <service
+            android:name=".tile.ClimateTileService"
+            android:exported="true"
+            android:icon="@drawable/ic_tile_climate"
+            android:label="@string/tile_climate_name"
+            android:permission="com.google.android.wearable.permission.BIND_TILE_PROVIDER">
+            <intent-filter>
+                <action android:name="androidx.wear.tiles.action.BIND_TILE_PROVIDER" />
+            </intent-filter>
+            <meta-data android:name="androidx.wear.tiles.PREVIEW" android:resource="@drawable/tile_preview_climate" />
+        </service>
 
         <receiver
             android:name=".update.InstallResultReceiver"

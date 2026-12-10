@@ -49,7 +49,11 @@ data class WatchUiState(
     val accentPickerOpen: Boolean = false,
     val accentChoice: AccentChoice = AccentChoice.FollowPhone,
     val update: UpdateUiState = UpdateUiState(),
+    val tilePage: Int? = null,
 )
+
+internal fun defaultCarTitle(session: Session?): String =
+    session?.let { it.plate.ifBlank { it.displayName } } ?: "我的爱车"
 
 internal fun channelOf(
     keyReady: Boolean,

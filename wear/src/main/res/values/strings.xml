@@ -1,4 +1,20 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">zoom</string>
+    <string name="tile_unlock_name">快捷车锁（小卡片）</string>
+    <string name="tile_controls_name">快捷控车（大卡片）</string>
+    <string name="tile_climate_name">空调与温度</string>
+    <string name="tile_action_door">车锁</string>
+    <string name="tile_action_unlock">解锁</string>
+    <string name="tile_action_lock">锁车</string>
+    <string name="tile_action_climate">空调</string>
+    <string name="tile_action_find">寻车</string>
+    <string name="tile_action_trunk">尾门</string>
+    <string name="tile_action_sentry">哨兵</string>
+    <string name="tile_action_cooler">降低温度</string>
+    <string name="tile_action_warmer">升高温度</string>
+    <string name="tile_climate_on">空调已开</string>
+    <string name="tile_climate_off">空调已关</string>
+    <string name="tile_temperature">%1$d°C</string>
+    <string name="tile_temperature_unknown">--°C</string>
 </resources>

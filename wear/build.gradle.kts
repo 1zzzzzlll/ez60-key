@@ -20,8 +20,8 @@ android {
         applicationId = "net.neet.zoom"
         minSdk = 30
         targetSdk = 36
-        versionCode = 2
-        versionName = "0.1.1"
+        versionCode = 3
+        versionName = "0.1.2"
     }
     val releaseKeystore = rootProject.file("keystore.properties")
         .takeIf { it.exists() }
@@ -79,6 +79,7 @@ dependencies {
     implementation(project(":core:wearsync"))
 
     implementation(libs.androidx.core.ktx)
+    implementation(libs.androidx.concurrent.futures)
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.lifecycle.runtime.compose)
     implementation(libs.androidx.lifecycle.viewmodel.compose)
@@ -89,6 +90,8 @@ dependencies {
     implementation(libs.compose.wear.ui)
     implementation(libs.compose.wear.foundation)
     implementation(libs.wear.compose.material3)
+    implementation(libs.wear.tiles)
+    implementation(libs.wear.protolayout)
 
     implementation(libs.hilt.android)
     ksp(libs.hilt.compiler)

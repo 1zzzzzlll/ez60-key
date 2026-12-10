@@ -9,7 +9,9 @@ import javax.inject.Singleton
 import net.neet.zoom.core.wearsync.SyncedAccentSource
 import net.neet.zoom.core.wearsync.SyncedAccentStore
 import net.neet.zoom.wear.BuildConfig
+import net.neet.zoom.wear.data.CarTitleStore
 import net.neet.zoom.wear.data.FileStatusCache
+import net.neet.zoom.wear.data.PrefsCarTitleStore
 import net.neet.zoom.wear.data.PrefsThemeStore
 import net.neet.zoom.wear.data.StatusStore
 import net.neet.zoom.wear.data.ThemeStore
@@ -36,6 +38,10 @@ abstract class WatchControlModule {
     @Binds
     @Singleton
     abstract fun bindStatusStore(impl: FileStatusCache): StatusStore
+
+    @Binds
+    @Singleton
+    abstract fun bindCarTitleStore(impl: PrefsCarTitleStore): CarTitleStore
 
     @Binds
     @Singleton

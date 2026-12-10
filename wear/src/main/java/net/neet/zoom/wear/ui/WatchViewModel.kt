@@ -38,9 +38,11 @@ import net.neet.zoom.core.wearsync.SyncedAccentSource
 import net.neet.zoom.wear.control.WatchClock
 import net.neet.zoom.wear.control.WatchControl
 import net.neet.zoom.wear.data.AccentChoice
+import net.neet.zoom.wear.data.CarTitleStore
 import net.neet.zoom.wear.data.StatusStore
 import net.neet.zoom.wear.data.ThemeStore
-import net.neet.zoom.wear.data.WatchAccentColour
+import net.neet.zoom.wear.data.resolveWatchAccent
+import net.neet.zoom.wear.tile.CarTileAction
 import net.neet.zoom.wear.update.InstallEvent
 import net.neet.zoom.wear.update.WatchRelease
 import net.neet.zoom.wear.update.WatchUpdater
@@ -53,22 +55,22 @@ class WatchViewModel @Inject constructor(
     private val themeStore: ThemeStore,
     private val syncedAccent: SyncedAccentSource,
     private val updater: WatchUpdater,
+    private val carTitles: CarTitleStore,
 ) : ViewModel() {
     private val _state = MutableStateFlow(WatchUiState())
     val state: StateFlow<WatchUiState> = _state.asStateFlow()
     val theme: StateFlow<ThemeMode> = themeStore.theme
+    val customCarTitle: StateFlow<String> = carTitles.title
+    val updateUnavailableMessage: String? get() = updater.unavailableMessage
 
-    val accent: StateFlow<SyncedAccent> = combine(themeStore.accentChoice, syncedAccent.accent) { choice, synced ->
-        when (choice) {
-            is AccentChoice.Fixed -> choice.colour.accent()
-            AccentChoice.FollowPhone -> synced ?: WatchAccentColour.Default.accent()
-        }
-    }.stateIn(viewModelScope, SharingStarted.Eagerly, WatchAccentColour.Default.accent())
+    val accent: StateFlow<SyncedAccent> = combine(themeStore.accentChoice, syncedAccent.accent, ::resolveWatchAccent)
+        .stateIn(viewModelScope, SharingStarted.Eagerly, resolveWatchAccent(themeStore.accentChoice.value, syncedAccent.accent.value))
 
     private var foreground = false
     private var startJob: Job? = null
     private var probeJob: Job? = null
     private var updateJob: Job? = null
+    private var tileActionJob: Job? = null
     private var hold: ControlHold? = null
     private var trunkHold: TrunkHold? = null
     private var tempJob: Job? = null
@@ -208,10 +210,14 @@ class WatchViewModel @Inject constructor(
 
     fun openSettings() {
         _state.update { it.copy(settingsOpen = true) }
-        if (isAutoCheckDue(clock.now(), updater.lastCheckAt())) runCheck(automatic = true)
+        if (updateUnavailableMessage == null && isAutoCheckDue(clock.now(), updater.lastCheckAt())) {
+            runCheck(automatic = true)
+        }
     }
 
     fun now(): Long = clock.now()
+
+    fun saveCarTitle(title: String) = carTitles.save(title.lineSequence().joinToString(" ").trim())
 
     fun closeSettings() = _state.update { it.copy(settingsOpen = false) }
 
@@ -219,7 +225,7 @@ class WatchViewModel @Inject constructor(
 
     fun installUpdate() {
         // 已经打开过系统的授权页时不再响应，否则连点会打开两个设置页。
-        if (updateBusy() || _state.value.update.awaitingPermission) return
+        if (updateUnavailableMessage != null || updateBusy() || _state.value.update.awaitingPermission) return
         // 先标记再弹：确认框弹不出来时更新器会同步发来「请稍后再点」，之后的标记不能盖住它。
         beginInstalling()
         if (updater.launchPendingConfirm()) return
@@ -249,7 +255,7 @@ class WatchViewModel @Inject constructor(
     }
 
     private fun runCheck(automatic: Boolean) {
-        if (updateBusy()) return
+        if (updateUnavailableMessage != null || updateBusy()) return
         _state.update {
             it.copy(
                 update = it.update.copy(
@@ -393,6 +399,58 @@ class WatchViewModel @Inject constructor(
         viewModelScope.launch { run(request) }
     }
 
+    internal fun onTileAction(action: CarTileAction) {
+        val session = control.session.value ?: return
+        applySession(session)
+        val state = _state.value
+        if (state.auth != null || state.busy.isNotBlank() || state.hud.running || tileActionJob?.isActive == true) return
+        _state.update {
+            it.copy(settingsOpen = false, accentPickerOpen = false, tilePage = action.page, notice = "")
+        }
+        if (session.carId.isBlank()) {
+            _state.update { it.copy(notice = "登录并绑定车辆后即可使用快捷控车") }
+            return
+        }
+        if (tempSending == 0) tempJob?.cancel()
+        tileActionJob = viewModelScope.launch {
+            if (action.needsStatus && statusNeedsRefresh()) refresh()
+            if (control.session.value?.carId != session.carId) return@launch
+            if (action.needsStatus && statusNeedsRefresh()) {
+                _state.update { it.copy(notice = "暂时无法获取车况，请刷新后再试") }
+                return@launch
+            }
+            val current = _state.value
+            val request = when (action) {
+                CarTileAction.Door -> lockRequest(current.vehicle.doorsLocked)
+                CarTileAction.Unlock -> ControlRequest(ControlCmd.UnLockDoor)
+                CarTileAction.Lock -> ControlRequest(ControlCmd.LockDoor)
+                CarTileAction.Climate -> if (current.vehicle.airOn) ControlRequest(ControlCmd.CloseAir)
+                    else openAirRequest(current.airTempDraft)
+                CarTileAction.Cooler, CarTileAction.Warmer -> {
+                    val delta = if (action == CarTileAction.Warmer) 1 else -1
+                    val temp = (current.airTempDraft + delta).coerceIn(TEMP_MIN, TEMP_MAX)
+                    if (temp == current.airTempDraft) null else openAirRequest(temp)
+                }
+                CarTileAction.Find -> ControlRequest(ControlCmd.RemoteSearchCar)
+                CarTileAction.Trunk -> when {
+                    current.vehicle.trunkOpen -> ControlRequest(ControlCmd.CloseTrunk)
+                    current.channel == ChannelStatus.Ble -> ControlRequest(ControlCmd.OpenTrunk)
+                    else -> {
+                        trunkHoldHint()
+                        null
+                    }
+                }
+                CarTileAction.Sentry -> sentryRequest(current.vehicle)
+            }
+            if (request != null) run(request)
+        }
+    }
+
+    internal fun onTilePageShown() = _state.update { it.copy(tilePage = null) }
+
+    private fun statusNeedsRefresh(): Boolean =
+        _state.value.let { it.statusAt <= 0L || it.statusStale || isStatusOld(it.statusAt, clock.now()) }
+
     fun openTrunk() = onTap(ControlRequest(ControlCmd.OpenTrunk))
 
     fun trunkTap() {
@@ -401,13 +459,9 @@ class WatchViewModel @Inject constructor(
 
     fun trunkHoldHint() = _state.update { it.copy(notice = "开尾门请长按确认") }
 
-    fun toggleLock() {
-        if (_state.value.vehicle.doorsLocked) {
-            onTap(ControlRequest(ControlCmd.UnLockDoor))
-        } else {
-            onTap(ControlRequest(ControlCmd.LockDoor))
-        }
-    }
+    fun toggleLock() = onTap(lockRequest(_state.value.vehicle.doorsLocked))
+
+    private fun lockRequest(locked: Boolean) = ControlRequest(if (locked) ControlCmd.UnLockDoor else ControlCmd.LockDoor)
 
     fun toggleTrunk() {
         if (_state.value.vehicle.trunkOpen) {
@@ -419,19 +473,16 @@ class WatchViewModel @Inject constructor(
 
     fun openAir() = onTap(openAirRequest(_state.value.airTempDraft))
 
-    fun toggleSentry() {
-        val on = _state.value.vehicle.sentry != 1
-        val level = _state.value.vehicle.sentryLv.coerceIn(0, 2)
-        onTap(
-            ControlRequest(
-                ControlCmd.SetSentryMode,
-                mapOf(
-                    "sendSentryModeSwitchSts" to if (on) "1" else "0",
-                    "sendSentryModeSensitivity" to level.toString(),
-                ),
+    fun toggleSentry() = onTap(sentryRequest(_state.value.vehicle))
+
+    private fun sentryRequest(vehicle: VehicleSnapshot): ControlRequest =
+        ControlRequest(
+            ControlCmd.SetSentryMode,
+            mapOf(
+                "sendSentryModeSwitchSts" to if (vehicle.sentry != 1) "1" else "0",
+                "sendSentryModeSensitivity" to vehicle.sentryLv.coerceIn(0, 2).toString(),
             ),
         )
-    }
 
     fun bumpTemp(delta: Int) {
         val next = (_state.value.airTempDraft + delta).coerceIn(TEMP_MIN, TEMP_MAX)
@@ -534,7 +585,17 @@ class WatchViewModel @Inject constructor(
         if (request.cmd == ControlCmd.CloseTrunk) {
             trunkHold = TrunkHold(open = false, until = now + TRUNK_HOLD_MS)
         }
-        _state.update { it.copy(vehicle = next, notice = "") }
+        _state.update {
+            it.copy(
+                vehicle = next,
+                notice = "",
+                airTempDraft = if (request.cmd == ControlCmd.OpenAir && tempJob?.isActive != true) next.resolvedAirTemp()
+                    else it.airTempDraft,
+            )
+        }
+        // 沿用最后一次车况的时间戳，已确认的操作可以立即更新卡片，又不会让旧车况变“新”。
+        val statusAt = _state.value.statusAt
+        if (statusAt > 0L && request.cmd in cachedCommands) cache.write(next, statusAt)
     }
 
     private fun escalate(request: ControlRequest, err: Outcome.Err) {
@@ -600,6 +661,7 @@ class WatchViewModel @Inject constructor(
         if (session == null) {
             startJob?.cancel()
             probeJob?.cancel()
+            tileActionJob?.cancel()
             // 更新状态会整个重建，还在进行的检查或下载要一起停掉，否则它结束后会把结果写进新的状态里。
             updateJob?.cancel()
             hold = null
@@ -615,6 +677,7 @@ class WatchViewModel @Inject constructor(
         // 启动时登录态第一次到达之前没有旧会话，这时保留已经读出的缓存车况。
         val carChanged = before != null && session.carId != before.carId
         if (carChanged) {
+            tileActionJob?.cancel()
             hold = null
             trunkHold = null
             cache.clear()
@@ -715,6 +778,7 @@ class WatchViewModel @Inject constructor(
     }
 
     private companion object {
+        val cachedCommands = setOf(ControlCmd.LockDoor, ControlCmd.UnLockDoor, ControlCmd.OpenAir, ControlCmd.CloseAir)
         const val PROBE_WAIT_MS = 5_000L
         const val RESCAN_GAP_MS = 10_000L
         const val TRUNK_HOLD_MS = 30_000L

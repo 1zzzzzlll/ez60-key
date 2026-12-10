@@ -2,9 +2,18 @@ package net.neet.zoom.wear.update
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertSame
 
 class UpdateEndpointsTest {
+
+    @Test
+    fun `GitHub 正式包只向非调试版提供更新`() {
+        assertNotNull(UpdateEndpoints.fromBaseUrl("").unavailableMessage(debuggable = true))
+        assertNull(UpdateEndpoints.fromBaseUrl("").unavailableMessage(debuggable = false))
+        assertNull(UpdateEndpoints.fromBaseUrl("http://127.0.0.1:8765").unavailableMessage(debuggable = true))
+    }
 
     @Test
     fun `没有填写地址时使用 GitHub`() {

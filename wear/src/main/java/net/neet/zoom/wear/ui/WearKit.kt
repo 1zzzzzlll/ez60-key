@@ -62,10 +62,10 @@ fun WatchTheme(
     accent: SyncedAccent = WatchAccentColour.Default.accent(),
     content: @Composable () -> Unit,
 ) {
-    val dark = watchIsDark(theme)
+    val systemDark = isSystemInDarkTheme()
     // 系统深浅色变化时 theme 不变，所以 dark 也要算进 remember 的键。
-    val scheme = remember(theme, accent, dark) {
-        if (dark) watchDarkScheme(accent.dark) else watchLightScheme(accent.light)
+    val scheme = remember(theme, accent, systemDark) {
+        watchColorScheme(theme, accent, systemDark)
     }
     MaterialTheme(colorScheme = scheme) {
         AppScaffold {
@@ -77,7 +77,13 @@ fun WatchTheme(
 
 @Composable
 internal fun watchIsDark(theme: ThemeMode): Boolean =
-    theme == ThemeMode.Dark || (theme == ThemeMode.System && isSystemInDarkTheme())
+    watchIsDark(theme, isSystemInDarkTheme())
+
+private fun watchIsDark(theme: ThemeMode, systemDark: Boolean): Boolean =
+    theme == ThemeMode.Dark || (theme == ThemeMode.System && systemDark)
+
+internal fun watchColorScheme(theme: ThemeMode, accent: SyncedAccent, systemDark: Boolean): ColorScheme =
+    if (watchIsDark(theme, systemDark)) watchDarkScheme(accent.dark) else watchLightScheme(accent.light)
 
 // 手机同步过来的颜色可能只带 RGB，不补成不透明就画不出来。
 internal fun accentColor(argb: Long): Color = Color(argb or 0xFF000000L)

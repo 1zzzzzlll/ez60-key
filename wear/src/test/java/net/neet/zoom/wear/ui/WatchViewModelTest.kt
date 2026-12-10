@@ -35,9 +35,11 @@ import net.neet.zoom.core.wearsync.SyncedAccentSource
 import net.neet.zoom.wear.control.WatchClock
 import net.neet.zoom.wear.control.WatchControl
 import net.neet.zoom.wear.data.AccentChoice
+import net.neet.zoom.wear.data.CarTitleStore
 import net.neet.zoom.wear.data.StatusStore
 import net.neet.zoom.wear.data.ThemeStore
 import net.neet.zoom.wear.data.WatchAccentColour
+import net.neet.zoom.wear.tile.CarTileAction
 import net.neet.zoom.wear.update.InstallEvent
 import net.neet.zoom.wear.update.WatchRelease
 import net.neet.zoom.wear.update.WatchUpdater
@@ -200,6 +202,7 @@ private val RELEASE = WatchRelease(
 
 private class FakeUpdater(private val apkDir: File) : WatchUpdater {
     override val events = MutableSharedFlow<InstallEvent>(extraBufferCapacity = 8)
+    override var unavailableMessage: String? = null
 
     var checkResult: Outcome<WatchRelease?> = Outcome.Ok(null)
     var downloadResult: Outcome<File> = Outcome.Ok(File(apkDir, RELEASE.apkName).also { it.writeText("apk") })
@@ -275,6 +278,12 @@ class WatchViewModelTest {
     private val control = FakeControl()
     private val cache = InMemoryStatusStore()
     private val theme = InMemoryThemeStore()
+    private val carTitles = object : CarTitleStore {
+        override val title = MutableStateFlow("")
+        override fun save(title: String) {
+            this.title.value = title
+        }
+    }
     private val syncedAccent = FakeSyncedAccent()
     private val apkDir = createTempDirectory("watch-apk").toFile()
     private val updater = FakeUpdater(apkDir)
@@ -297,7 +306,74 @@ class WatchViewModelTest {
     // 已登录的状态下重新打开应用：这时才会读上次留下的车况缓存。
     private fun TestScope.restart(): WatchViewModel {
         Dispatchers.setMain(UnconfinedTestDispatcher(testScheduler))
-        return WatchViewModel(control, cache, WatchClock { now }, theme, syncedAccent, updater).also { created += it }
+        return WatchViewModel(control, cache, WatchClock { now }, theme, syncedAccent, updater, carTitles).also {
+            created += it
+        }
+    }
+
+    @Test
+    fun `车锁卡片按按钮写明的动作发指令并更新缓存`() = runTest {
+        val vm = createViewModel()
+        vm.onStart()
+        runCurrent()
+
+        // 未锁车时收到之前的解锁按钮，不能反向执行锁车。
+        vm.onTileAction(CarTileAction.Unlock)
+        advanceUntilIdle()
+        assertEquals(listOf(ControlCmd.UnLockDoor), control.submits.map { it.cmd })
+
+        vm.onTileAction(CarTileAction.Lock)
+        advanceUntilIdle()
+        assertEquals(listOf(ControlCmd.UnLockDoor, ControlCmd.LockDoor), control.submits.map { it.cmd })
+        assertEquals(true, cache.read()?.first?.doorsLocked)
+        assertEquals(now, cache.read()?.second)
+    }
+
+    @Test
+    fun `空调卡片从实际设定温度调节并可关闭空调`() = runTest {
+        val vm = createViewModel()
+        control.remote = VehicleSnapshot(airStatus = 1, airConditioningSetTemperature = "27")
+
+        vm.onTileAction(CarTileAction.Warmer)
+        advanceUntilIdle()
+        vm.onTileAction(CarTileAction.Cooler)
+        advanceUntilIdle()
+        vm.onTileAction(CarTileAction.Climate)
+        advanceUntilIdle()
+
+        assertEquals(listOf(ControlCmd.OpenAir, ControlCmd.OpenAir, ControlCmd.CloseAir), control.submits.map { it.cmd })
+        assertEquals(listOf("28", "27"), control.submits.take(2).map { it.args["temperature"] })
+        assertEquals(false, cache.read()?.first?.airOn)
+    }
+
+    @Test
+    fun `快捷卡片缺少车况时不盲猜 云端开尾门仍需长按`() = runTest {
+        val vm = createViewModel()
+        control.refreshError = Outcome.Err("网络不可用")
+        vm.onTileAction(CarTileAction.Door)
+        advanceUntilIdle()
+        assertTrue(control.submits.isEmpty())
+        assertEquals("暂时无法获取车况，请刷新后再试", vm.state.value.notice)
+
+        control.refreshError = null
+        vm.onTileAction(CarTileAction.Trunk)
+        advanceUntilIdle()
+        assertTrue(control.submits.isEmpty())
+        assertEquals(2, vm.state.value.tilePage)
+        assertEquals("开尾门请长按确认", vm.state.value.notice)
+    }
+
+    @Test
+    fun `自定义车名保存后新建页面仍可读取 留空恢复默认`() = runTest {
+        val vm = createViewModel()
+        vm.saveCarTitle("  周末座驾 🚗\r\nEZ60  ")
+        assertEquals("周末座驾 🚗 EZ60", vm.customCarTitle.value)
+
+        val again = restart()
+        assertEquals("周末座驾 🚗 EZ60", again.customCarTitle.value)
+
+        again.saveCarTitle(" \n ")
+        assertEquals("", again.customCarTitle.value)
     }
 
     @Test
@@ -368,7 +444,7 @@ class WatchViewModelTest {
         vm.onStart()
         runCurrent()
 
-        val again = WatchViewModel(control, cache, WatchClock { now }, theme, syncedAccent, updater)
+        val again = WatchViewModel(control, cache, WatchClock { now }, theme, syncedAccent, updater, carTitles)
         created += again
 
         assertEquals(SESSION, again.state.value.session)
@@ -865,7 +941,7 @@ class WatchViewModelTest {
         cache.saved = VehicleSnapshot() to 1L
         control.session.value = null
         Dispatchers.setMain(UnconfinedTestDispatcher(testScheduler))
-        val vm = WatchViewModel(control, cache, WatchClock { now }, theme, syncedAccent, updater)
+        val vm = WatchViewModel(control, cache, WatchClock { now }, theme, syncedAccent, updater, carTitles)
         created += vm
 
         assertNull(cache.saved)
@@ -1194,6 +1270,22 @@ class WatchViewModelTest {
 
         assertFalse(vm.state.value.accentPickerOpen)
         assertFalse(vm.state.value.settingsOpen)
+    }
+
+    @Test
+    fun `表测版没有更新源时打开设置不联网也不请求安装权限`() = runTest {
+        updater.unavailableMessage = "表测版请通过 ADB 更新"
+        val vm = createViewModel()
+        vm.openSettings()
+        vm.checkUpdate()
+        vm.installUpdate()
+        runCurrent()
+
+        assertTrue(vm.state.value.settingsOpen)
+        assertEquals("表测版请通过 ADB 更新", vm.updateUnavailableMessage)
+        assertEquals(0, updater.checkCalls)
+        assertEquals(0, updater.settingsOpened)
+        assertTrue(updater.installed.isEmpty())
     }
 
     @Test

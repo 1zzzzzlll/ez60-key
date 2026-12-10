@@ -20,3 +20,9 @@ sealed interface AccentChoice {
     data object FollowPhone : AccentChoice
     data class Fixed(val colour: WatchAccentColour) : AccentChoice
 }
+
+internal fun resolveWatchAccent(choice: AccentChoice, synced: SyncedAccent?): SyncedAccent =
+    when (choice) {
+        is AccentChoice.Fixed -> choice.colour.accent()
+        AccentChoice.FollowPhone -> synced ?: WatchAccentColour.Default.accent()
+    }

@@ -63,6 +63,11 @@ internal fun SettingsScreen(state: WatchUiState, vm: WatchViewModel) {
 
 // WatchScreenScope 的内容块本身不是可组合的，只有各个 item 里面才是。
 private fun WatchScreenScope.updateItems(update: UpdateUiState, vm: WatchViewModel) {
+    val unavailable = vm.updateUnavailableMessage
+    if (unavailable != null) {
+        item { WatchText(unavailable, size = WatchTextSize.Small, color = watchMutedColor()) }
+        return
+    }
     val busy = update.checking || update.downloading || update.installing
     if (update.downloading) {
         item {
