@@ -13,14 +13,6 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.booleanOrNull
-import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.jsonArray
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
-import kotlinx.serialization.json.longOrNull
 import net.neet.zoom.BuildConfig
 import net.neet.zoom.core.common.Diag
 import net.neet.zoom.core.common.Outcome
@@ -49,7 +41,6 @@ class AppUpdater @Inject constructor(
     @ApplicationContext private val context: Context,
 ) {
     private val prefs = context.getSharedPreferences("zoom_update", Context.MODE_PRIVATE)
-    private val json = Json { ignoreUnknownKeys = true }
 
     // 必须用独立的客户端：NetworkModule 注入的 OkHttpClient 带了车控/社区拦截器和签名头。
     private val apiClient = OkHttpClient.Builder()
@@ -86,7 +77,7 @@ class AppUpdater @Inject constructor(
 
     suspend fun fetchLatestRelease(): Outcome<AppReleaseInfo> = withContext(Dispatchers.IO) {
         // 1. 首选 GitHub REST API 直连，拿到完整 Release 说明与文件大小。
-        val apiDirect = fetchFromReleaseApi(API_LATEST_URL)
+        val apiDirect = newestPhoneRelease(API_LATEST_URL, API_LIST_URL)
         if (apiDirect is Outcome.Ok) return@withContext apiDirect
         if (apiDirect is Outcome.Err && apiDirect.code == NO_STABLE_RELEASE_CODE) {
             return@withContext apiDirect
@@ -97,11 +88,20 @@ class AppUpdater @Inject constructor(
         if (webRedirect is Outcome.Ok) return@withContext webRedirect
 
         // 3. 兜底通过国内镜像代理请求 GitHub Release API，严格校对下载地址仍指向本仓库官方 Release。
-        val apiMirror = fetchFromReleaseApi("https://ghfast.top/$API_LATEST_URL")
+        val apiMirror = newestPhoneRelease("https://ghfast.top/$API_LATEST_URL", "https://ghfast.top/$API_LIST_URL")
         if (apiMirror is Outcome.Ok) return@withContext apiMirror
 
         Diag.w("update", "fetchLatestRelease failed")
         Outcome.Err("连接 GitHub 检查更新失败，请检查网络后重试")
+    }
+
+    // 「最新版」只有一个，可能被手表应用的发布占用；这时从发布列表里找最新的手机发布，否则手机用户看不到更新。
+    private fun newestPhoneRelease(latestUrl: String, listUrl: String): Outcome<AppReleaseInfo> {
+        val latest = fetchFromReleaseApi(latestUrl)
+        if (latest !is Outcome.Ok) return latest
+        if (ReleaseParser.isPhoneReleaseTag(latest.value.tagName)) return latest
+        Diag.i("update", "latest release is not the phone app, reading the release list")
+        return fetchFromReleaseApi(listUrl, ReleaseParser::parseNewestPhoneRelease)
     }
 
     fun cachedReadyApk(info: AppReleaseInfo): File? {
@@ -222,7 +222,10 @@ class AppUpdater @Inject constructor(
         }
     }
 
-    private fun fetchFromReleaseApi(url: String): Outcome<AppReleaseInfo> {
+    private fun fetchFromReleaseApi(
+        url: String,
+        parse: (String) -> Outcome<AppReleaseInfo> = ReleaseParser::parseRelease,
+    ): Outcome<AppReleaseInfo> {
         return try {
             val req = Request.Builder()
                 .url(url)
@@ -235,80 +238,12 @@ class AppUpdater @Inject constructor(
                 }
                 val body = resp.body?.string().orEmpty()
                 if (body.isBlank()) return Outcome.Err("empty body")
-                parseReleaseJson(body)
+                parse(body)
             }
         } catch (ce: CancellationException) {
             throw ce
         } catch (t: Throwable) {
             Outcome.Err(t.message ?: "network error", t)
-        }
-    }
-
-    private fun parseReleaseJson(raw: String): Outcome<AppReleaseInfo> {
-        return try {
-            val root = json.parseToJsonElement(raw).jsonObject
-            val draft = root["draft"]?.jsonPrimitive?.booleanOrNull == true
-            val prerelease = root["prerelease"]?.jsonPrimitive?.booleanOrNull == true
-            if (draft || prerelease) {
-                return Outcome.Err("暂无正式版发布", code = NO_STABLE_RELEASE_CODE)
-            }
-            val tag = root["tag_name"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-            if (tag.isBlank()) return Outcome.Err("missing tag_name")
-
-            val htmlUrl = root["html_url"]?.jsonPrimitive?.contentOrNull?.trim()
-                ?.takeIf { it.startsWith("https://github.com/$REPO_OWNER/$REPO_NAME/") }
-                ?: "https://github.com/$REPO_OWNER/$REPO_NAME/releases/tag/$tag"
-            val title = root["name"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty().ifBlank { "ez60-key $tag" }
-            val notes = root["body"]?.jsonPrimitive?.contentOrNull.orEmpty()
-
-            val assets = root["assets"]?.jsonArray?.mapNotNull { it as? JsonObject }.orEmpty()
-            val apkAsset = assets
-                .filter { obj ->
-                    val name = obj["name"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                    val dl = obj["browser_download_url"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                    name.endsWith(".apk", ignoreCase = true) &&
-                        !name.contains("unsigned", ignoreCase = true) &&
-                        dl.startsWith(ALLOWED_DOWNLOAD_PREFIX)
-                }
-                .sortedByDescending { obj ->
-                    obj["name"]?.jsonPrimitive?.contentOrNull.orEmpty().startsWith("zoom-")
-                }
-                .firstOrNull()
-                ?: return Outcome.Err("missing apk asset")
-
-            val apkName = apkAsset["name"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-            val apkUrl = apkAsset["browser_download_url"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-            val sizeBytes = apkAsset["size"]?.jsonPrimitive?.longOrNull ?: 0L
-
-            val shaAsset = assets.firstOrNull { obj ->
-                val name = obj["name"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                val dl = obj["browser_download_url"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                name.equals("$apkName.sha256", ignoreCase = true) && dl.startsWith(ALLOWED_DOWNLOAD_PREFIX)
-            } ?: assets.firstOrNull { obj ->
-                val name = obj["name"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                val dl = obj["browser_download_url"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                name.endsWith(".sha256", ignoreCase = true) && dl.startsWith(ALLOWED_DOWNLOAD_PREFIX)
-            }
-            val shaUrl = shaAsset?.get("browser_download_url")?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-
-            Diag.i("update", "fetched release tag=$tag apk=$apkName size=$sizeBytes sha=${shaUrl.isNotBlank()}")
-            Outcome.Ok(
-                AppReleaseInfo(
-                    tagName = tag,
-                    versionName = cleanAppVersionName(tag),
-                    title = title,
-                    notes = notes,
-                    apkName = apkName,
-                    apkUrl = apkUrl,
-                    sha256Url = shaUrl,
-                    htmlUrl = htmlUrl,
-                    sizeBytes = sizeBytes,
-                ),
-            )
-        } catch (ce: CancellationException) {
-            throw ce
-        } catch (t: Throwable) {
-            Outcome.Err(t.message ?: "parse error", t)
         }
     }
 
@@ -487,18 +422,19 @@ class AppUpdater @Inject constructor(
     private fun userAgent(): String = "ez60-key/${BuildConfig.VERSION_NAME}"
 
     companion object {
-        private const val REPO_OWNER = "1zzzzzlll"
-        private const val REPO_NAME = "ez60-key"
+        private const val REPO_OWNER = ReleaseParser.REPO_OWNER
+        private const val REPO_NAME = ReleaseParser.REPO_NAME
         private const val API_LATEST_URL = "https://api.github.com/repos/$REPO_OWNER/$REPO_NAME/releases/latest"
+        private const val API_LIST_URL = "https://api.github.com/repos/$REPO_OWNER/$REPO_NAME/releases?per_page=30"
         private const val WEB_LATEST_URL = "https://github.com/$REPO_OWNER/$REPO_NAME/releases/latest"
-        private const val ALLOWED_DOWNLOAD_PREFIX = "https://github.com/$REPO_OWNER/$REPO_NAME/releases/download/"
+        private const val ALLOWED_DOWNLOAD_PREFIX = ReleaseParser.ALLOWED_DOWNLOAD_PREFIX
         private val MIRROR_PREFIXES = listOf("", "https://ghfast.top/", "https://gh-proxy.com/")
 
         private const val AUTO_CHECK_INTERVAL_MS = 6L * 60L * 60L * 1000L
         private const val EXPECTED_RELEASE_PKG = "net.neet.zoom"
-        private const val NO_STABLE_RELEASE_CODE = "NO_STABLE"
+        private const val NO_STABLE_RELEASE_CODE = ReleaseParser.NO_STABLE_RELEASE_CODE
         private const val KEY_LAST_AUTO_CHECK_MS = "last_auto_check_ms"
         private const val KEY_IGNORED_TAG = "ignored_tag"
-        private val TAG_REGEX = Regex("""^v?\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?$""")
+        private val TAG_REGEX = ReleaseParser.PHONE_TAG
     }
 }
