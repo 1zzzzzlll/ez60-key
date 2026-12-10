@@ -458,6 +458,8 @@ fun ZoomRoot(
                                 onClearDiag = diagVm::clear,
                                 appUpdate = app.appUpdate,
                                 onCheckUpdate = appVm::openAppUpdateDialog,
+                                watchSyncing = app.watchSyncing,
+                                onSyncToWatch = appVm::syncSessionToWatch,
                             )
                         }
                         Route.Notify -> NotifyScreen(

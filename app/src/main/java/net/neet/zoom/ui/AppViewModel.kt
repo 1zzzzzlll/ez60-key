@@ -3,8 +3,10 @@ package net.neet.zoom.ui
 import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import androidx.compose.ui.graphics.toArgb
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
@@ -13,6 +15,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
@@ -30,6 +35,7 @@ import net.neet.zoom.core.common.Outcome
 import net.neet.zoom.core.common.friendlyMessage
 import net.neet.zoom.core.control.CloudControlImpl
 import net.neet.zoom.core.control.VehicleController
+import net.neet.zoom.core.designsystem.theme.zoomColors
 import net.neet.zoom.core.model.AlertItem
 import net.neet.zoom.core.model.AlertRule
 import net.neet.zoom.core.model.AppUpdateUiState
@@ -60,6 +66,9 @@ import net.neet.zoom.core.model.batteryHeatArgs
 import net.neet.zoom.core.model.isNewerAppVersion
 import net.neet.zoom.core.model.openAirArgs
 import net.neet.zoom.core.model.reserveChargeArgs
+import net.neet.zoom.core.wearsync.SyncedAccent
+import net.neet.zoom.core.wearsync.WatchSessionSync
+import net.neet.zoom.core.wearsync.syncResultMessage
 import net.neet.zoom.data.AlertStore
 import net.neet.zoom.data.AppShortcuts
 import net.neet.zoom.data.AppUpdater
@@ -123,6 +132,8 @@ data class AppUiState(
     /** 当前车辆的本地自定义昵称（按 VIN 独立保存）；为空时退回「我的爱车」。 */
     val carNickname: String = "",
     val appUpdate: AppUpdateUiState = AppUpdateUiState(),
+    /** 正在把登录态同步到手表。 */
+    val watchSyncing: Boolean = false,
 )
 
 sealed interface SheetContent {
@@ -148,6 +159,7 @@ class AppViewModel @Inject constructor(
     private val tripStore: TripStore,
     private val toaster: Toaster,
     private val appUpdater: AppUpdater,
+    private val watchSync: WatchSessionSync,
     // 只为了让它在启动时被构造：卸载重装后会自动把用户设置补回来。
     @Suppress("unused") private val settingsMirror: SettingsMirror,
     @ApplicationContext private val appContext: Context,
@@ -228,6 +240,13 @@ class AppViewModel @Inject constructor(
                 _state.update { it.copy(appearance = app) }
                 shortcuts.sync(app.paint, app.techTheme, app.techIntensity)
             }
+        }
+        viewModelScope.launch {
+            appearanceStore.state
+                .map { Triple(it.paint, it.techTheme, it.techIntensity) }
+                .distinctUntilChanged()
+                .drop(1)
+                .collect { sendThemeToWatch() }
         }
         viewModelScope.launch {
             sceneStore.scenes.collectLatest { list ->
@@ -802,6 +821,51 @@ class AppViewModel @Inject constructor(
     fun resetAppearanceDefaults() {
         appearanceStore.resetDefaults()
         toast("已恢复默认外观与尺寸")
+    }
+
+    private fun currentAccent(): SyncedAccent {
+        val appearance = appearanceStore.state.value
+        fun accent(dark: Boolean): Long =
+            zoomColors(dark = dark, paint = appearance.paint, techTheme = appearance.techTheme, techIntensity = appearance.techIntensity)
+                .ink.toArgb().toLong() and 0xFFFFFFFFL
+        return SyncedAccent(dark = accent(true), light = accent(false))
+    }
+
+    private fun sendThemeToWatch() {
+        viewModelScope.launch {
+            try {
+                watchSync.sendTheme(currentAccent())
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Diag.w("sync", "主题色同步失败 ${e.javaClass.simpleName}")
+            }
+        }
+    }
+
+    /** 把登录态发给已连接的 Wear OS 手表，结果逐块提示。 */
+    fun syncSessionToWatch() {
+        if (_state.value.watchSyncing) return
+        if (_state.value.session?.loggedIn != true) {
+            toast("请先登录", ToastKind.Fail)
+            return
+        }
+        _state.update { it.copy(watchSyncing = true) }
+        viewModelScope.launch {
+            val results = try {
+                watchSync.send()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                listOf(WatchSessionSync.Result.Failed("", "同步时出现异常"))
+            }
+            _state.update { it.copy(watchSyncing = false) }
+            results.forEach { result ->
+                val ok = result is WatchSessionSync.Result.Success
+                toast(syncResultMessage(result), if (ok) ToastKind.Ok else ToastKind.Fail)
+            }
+            sendThemeToWatch()
+        }
     }
 
     fun logout() {

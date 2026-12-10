@@ -94,6 +94,8 @@ fun SettingsScreen(
     onClearDiag: () -> Unit = {},
     appUpdate: AppUpdateUiState = AppUpdateUiState(),
     onCheckUpdate: () -> Unit = {},
+    watchSyncing: Boolean = false,
+    onSyncToWatch: () -> Unit = {},
 ) {
     val c = ZoomTheme.colors
     var vehicleSheet by remember { mutableStateOf(false) }
@@ -265,6 +267,14 @@ fun SettingsScreen(
                         },
                         divider = false,
                         onClick = onCheckUpdate,
+                    )
+                    ZoomListRow(
+                        title = if (watchSyncing) "正在同步到手表…" else "同步登录态到手表",
+                        subtitle = "把当前账号同步到已连接的 Wear OS 手表",
+                        icon = ZoomIcons.Sync,
+                        showChevron = false,
+                        divider = true,
+                        onClick = onSyncToWatch,
                     )
                     ZoomListRow("退出登录", icon = ZoomIcons.Logout, showChevron = false, divider = true, onClick = onLogout)
                 }
