@@ -24,6 +24,8 @@ data class VehicleSnapshot(
     val rightRearWindow: Int = 0,
     val sunroof: Int = 0,
     val trunk: Int = 0,
+    /** 任一门开启（车况缺该字段时恒为 false，只用于避免无效锁车，别当安全保证）。 */
+    val doorsOpen: Boolean = false,
     val airStatus: Int = 0,
     val airConditioningSetTemperature: String = "",
     val vehicleTemperature: String = "",
@@ -132,6 +134,10 @@ data class VehicleSnapshot(
 
     val trunkOpen: Boolean
         get() = trunk == IovSignals.Door.OPEN || energyTrunk in 1..4
+
+    /** 任一门或尾门未关。 */
+    val anyDoorOpen: Boolean
+        get() = doorsOpen || trunkOpen
 
     /**
      * 车在动。云端车况最多滞后十几秒且无实时推送，所以这个判据只能挡住

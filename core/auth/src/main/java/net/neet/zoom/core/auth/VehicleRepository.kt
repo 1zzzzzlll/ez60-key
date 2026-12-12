@@ -223,6 +223,13 @@ class VehicleRepository @Inject constructor(
             if (!fromMqtt) d.deepDouble(key)
             else if (win == IovSignals.Window.OPEN) (d.deepDouble(key) / 100.0).coerceIn(0.0, 1.0)
             else 0.0
+        // 车门开启状态：官方文档没有固定字段名，按常见别名宽取；取不到就当关着。
+        val doorsOpen = listOf(
+            d.deepInt("driverDoor", "leftFrontDoor"),
+            d.deepInt("passengerDoor", "rightFrontDoor"),
+            d.deepInt("leftRearDoor", "leftBackDoor"),
+            d.deepInt("rightRearDoor", "rightBackDoor"),
+        ).any { it == IovSignals.Door.OPEN }
         return VehicleSnapshot(
             socDsp = soc,
             remainedPowerMile = remain,
@@ -242,6 +249,7 @@ class VehicleRepository @Inject constructor(
             rightRearWindow = rrWin,
             sunroof = d.deepInt("sunroof"),
             trunk = d.deepInt("trunk"),
+            doorsOpen = doorsOpen,
             energyTrunk = d.deepInt("energytrunk", "energyTrunk"),
             airStatus = airSts,
             airNestedStatus = d.obj("air")?.int("status") ?: 0,
@@ -335,7 +343,9 @@ class VehicleRepository @Inject constructor(
         val charged = async { client.get("/app-third/api/control/charge-tasks", q) }
         val heated = async { client.get("/app-third/api/control/battery-heating-tasks", q) }
         // 预约空调任务列表可能有多条，只取第一条展示在界面上。
-        val aired = async { client.get("/app-third/api/control/air-tasks", q) }
+        // 一条都没有时网关回 code=1「没有匹配项」——这是空态不是错误：
+        // 不加 allowCodes 会每 30 秒打一条 W 日志，还把 acPlanSynced 留成 false。
+        val aired = async { client.get("/app-third/api/control/air-tasks", q, allowCodes = setOf("1")) }
         Tasks(charged.await(), heated.await(), aired.await())
     }
 

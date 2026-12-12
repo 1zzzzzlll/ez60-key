@@ -69,12 +69,12 @@ class BleChannelPolicyTest {
     }
 
     @Test
-    fun `扫描频率限制在窗口内前4次无延迟 第5次等待至窗口滑出`() {
+    fun `扫描频率限制在窗口内前5次无延迟 第6次等待至窗口滑出`() {
         val t0 = 100_000L
         assertEquals(0L, scanThrottleDelayMs(listOf(t0, t0 + 1_000L, t0 + 2_000L), nowMs = t0 + 3_000L))
 
-        val fourStarts = listOf(t0, t0 + 5_000L, t0 + 10_000L, t0 + 15_000L)
-        assertEquals(10_500L, scanThrottleDelayMs(fourStarts, nowMs = t0 + 20_000L))
-        assertEquals(0L, scanThrottleDelayMs(fourStarts, nowMs = t0 + SCAN_WINDOW_MS))
+        val fiveStarts = listOf(t0, t0 + 5_000L, t0 + 10_000L, t0 + 15_000L, t0 + 20_000L)
+        assertEquals(5_500L, scanThrottleDelayMs(fiveStarts, nowMs = t0 + 25_000L))
+        assertEquals(0L, scanThrottleDelayMs(fiveStarts, nowMs = t0 + SCAN_WINDOW_MS))
     }
 }

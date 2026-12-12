@@ -1,6 +1,7 @@
 package net.neet.zoom.ui
 
 import android.content.Context
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.compose.ui.graphics.toArgb
@@ -9,7 +10,6 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -20,7 +20,6 @@ import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withTimeoutOrNull
 import net.neet.zoom.BuildConfig
 import net.neet.zoom.core.auth.AuthRepository
 import net.neet.zoom.core.auth.MemberDayRepository
@@ -73,11 +72,14 @@ import net.neet.zoom.data.AlertStore
 import net.neet.zoom.data.AppShortcuts
 import net.neet.zoom.data.AppUpdater
 import net.neet.zoom.data.AppearanceStore
+import net.neet.zoom.data.AutoKeyStore
 import net.neet.zoom.data.InstallResult
 import net.neet.zoom.data.MemberDayNotifier
 import net.neet.zoom.data.SceneStore
 import net.neet.zoom.data.SettingsMirror
 import net.neet.zoom.data.TripStore
+import net.neet.zoom.service.DigitalKeyEngine
+import net.neet.zoom.service.DigitalKeyService
 import net.neet.zoom.ui.manual.ManualWebHolder
 import net.neet.zoom.widget.WidgetSnapshot
 import net.neet.zoom.widget.pushWidgetSnapshot
@@ -100,6 +102,10 @@ data class AppUiState(
     val bleOfflineLeft: Int = 0,
     /** 蓝牙通道可用。为真时高风险指令的长按降级成单击，见 `ControlCmd.confirmVia`。 */
     val bleRke: Boolean = false,
+    /** 数字钥匙实时信号强度（dBm）；未连接为 null。 */
+    val bleRssi: Int? = null,
+    /** 无感开闭锁总开关。 */
+    val autoKeyEnabled: Boolean = false,
     val pile: PileState = PileState(),
     val hud: HudState = HudState(),
     val toasts: List<ToastItem> = emptyList(),
@@ -162,6 +168,8 @@ class AppViewModel @Inject constructor(
     private val watchSync: WatchSessionSync,
     // 只为了让它在启动时被构造：卸载重装后会自动把用户设置补回来。
     @Suppress("unused") private val settingsMirror: SettingsMirror,
+    private val autoKey: AutoKeyStore,
+    private val engine: DigitalKeyEngine,
     @ApplicationContext private val appContext: Context,
 ) : ViewModel() {
 
@@ -182,12 +190,9 @@ class AppViewModel @Inject constructor(
 
     private var poll: Job? = null
     private var memberDayJob: Job? = null
-    private var bleJob: Job? = null
     private var updateCheckJob: Job? = null
     private var updateDownloadJob: Job? = null
     private var lastAutoUpdateAttemptAt = 0L
-    private var bleForeground = true
-    private val bleWake = Channel<Unit>(Channel.CONFLATED)
     private var activeSessionKey = ""
     private var lastRiskSmsSentAt = 0L
     private var smsCooldownJob: Job? = null
@@ -295,6 +300,12 @@ class AppViewModel @Inject constructor(
         }
         viewModelScope.launch {
             controller.bleRkeReady.collectLatest { on -> _state.update { it.copy(bleRke = on) } }
+        }
+        viewModelScope.launch {
+            controller.bleRssi.collectLatest { r -> _state.update { it.copy(bleRssi = r) } }
+        }
+        viewModelScope.launch {
+            autoKey.enabled.collectLatest { on -> _state.update { it.copy(autoKeyEnabled = on) } }
         }
         viewModelScope.launch {
             pileAuth.state.collectLatest { pile -> _state.update { it.copy(pile = pile) } }
@@ -413,46 +424,39 @@ class AppViewModel @Inject constructor(
     }
 
     fun startDigitalKey() {
-        if (bleJob?.isActive == true) {
-            bleWake.trySend(Unit)
-            return
-        }
-        bleJob = viewModelScope.launch {
-            var forceNext = true
-            while (true) {
-                val carId = _state.value.session?.carId.orEmpty()
-                if (carId.isBlank()) {
-                    withTimeoutOrNull(1_000L) { bleWake.receive() }
-                    continue
-                }
-                val force = forceNext
-                forceNext = false
-                when (controller.downloadBleKey()) {
-                    is Outcome.Ok -> controller.probeBle(urgent = bleForeground, force = force)
-                    is Outcome.Err -> Unit
-                }
-                val waitMs = when {
-                    !bleForeground -> BLE_BG_INTERVAL_MS
-                    _state.value.ble == BleLinkState.Connected -> BLE_FG_VERIFY_CONNECTED_MS
-                    else -> BLE_FG_SCAN_GAP_MS
-                }
-                if (withTimeoutOrNull(waitMs) { bleWake.receive() } != null) {
-                    forceNext = true
-                }
+        engine.poke()
+        // 登录/授权回调都会走到这里：开关开着就把保活服务补上。
+        if (autoKey.enabled.value) {
+            runCatching {
+                ContextCompat.startForegroundService(appContext, DigitalKeyService.intent(appContext))
             }
         }
     }
 
     fun onForeground() {
-        bleForeground = true
-        controller.setBleForeground(true)
+        engine.setUiForeground(true)
         sync.onForeground()
     }
 
     fun onBackground() {
-        bleForeground = false
-        controller.setBleForeground(false)
+        engine.setUiForeground(false)
         sync.onBackground()
+    }
+
+    /** 无感开闭锁总开关：开启即拉起保活服务，关闭即停止。 */
+    fun setAutoKeyEnabled(on: Boolean) {
+        autoKey.setEnabled(on)
+        if (on) {
+            runCatching {
+                ContextCompat.startForegroundService(appContext, DigitalKeyService.intent(appContext))
+            }.onFailure { Diag.w("autokey", "start service fail: ${it.javaClass.simpleName}") }
+            engine.poke()
+            toast("无感开闭锁已开启", ToastKind.Ok)
+        } else {
+            appContext.stopService(DigitalKeyService.intent(appContext))
+            engine.poke()
+            toast("已关闭无感开闭锁")
+        }
     }
 
     /**
@@ -481,13 +485,8 @@ class AppViewModel @Inject constructor(
 
     /** 回到前台立刻扫一轮或核对连接。走远再回来打开 App 时，别干等定时轮询。 */
     fun pokeDigitalKey() {
-        bleForeground = true
-        controller.setBleForeground(true)
-        if (bleJob?.isActive == true) {
-            bleWake.trySend(Unit)
-        } else if (!_state.value.session?.carId.isNullOrBlank()) {
-            startDigitalKey()
-        }
+        engine.setUiForeground(true)
+        engine.poke()
     }
 
     /** 回前台补打一次签到，顺手刷新积分（签到会加分）。已签过会立刻返回。 */
@@ -779,9 +778,8 @@ class AppViewModel @Inject constructor(
     }
 
     fun stopDigitalKey() {
-        bleJob?.cancel()
-        bleJob = null
         controller.disconnectBle()
+        appContext.stopService(DigitalKeyService.intent(appContext))
     }
 
     fun setPilePin(pin: String) = pileAuth.setPin(pin)
@@ -1341,15 +1339,6 @@ class AppViewModel @Inject constructor(
 
         /** GATT 掉线后等多久还没连上，就按走远自动锁来显示。短于监督超时，避开中距离假掉线。 */
         private const val WALK_AWAY_LOCK_MS = 5_000L
-
-        /** 前台已连接时定时核对 OS GATT 活性间隔。 */
-        private const val BLE_FG_VERIFY_CONNECTED_MS = 3_000L
-
-        /** 前台未连接时加快蓝牙检测频率。 */
-        private const val BLE_FG_SCAN_GAP_MS = 4_500L
-
-        /** 后台低功耗检测间隔。 */
-        private const val BLE_BG_INTERVAL_MS = 25_000L
 
         /** 风控短信发送冷却时间（60 秒）。 */
         private const val SMS_COOLDOWN_MS = 60_000L

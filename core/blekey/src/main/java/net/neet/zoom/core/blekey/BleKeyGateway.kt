@@ -20,6 +20,7 @@ import javax.inject.Singleton
 import kotlin.coroutines.resume
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -81,6 +82,9 @@ interface BleKeyGateway {
      */
     val rkeReady: StateFlow<Boolean>
 
+    /** 已鉴权链路的实时 RSSI；未连接或未鉴权为 null。 */
+    val connectedRssi: StateFlow<Int?>
+
     /** 手机确认联网了一次，把数字钥匙的离线额度加满。 */
     fun markOnline()
 
@@ -88,6 +92,11 @@ interface BleKeyGateway {
     suspend fun connect(): Outcome<Unit>
     fun setForeground(foreground: Boolean)
     suspend fun probeNearby(urgent: Boolean = false, force: Boolean = false)
+    /**
+     * 无感开闭锁的常驻近场监视：按车钥匙 MAC 注册一个**持续**的低功耗 BLE 扫描，
+     * 扫到就尝试握手建链。定时器在 CPU 休眠时不会跑，靠近检测必须交给蓝牙控制器本身。
+     */
+    fun setPresenceWatch(on: Boolean)
     fun disconnect()
     suspend fun sendRke(cmd: ControlCmd): Result<Unit>
 }
@@ -108,6 +117,10 @@ private val RKE_CODES: Map<String, Long> = mapOf(
 )
 
 internal fun rkeCode(cmd: ControlCmd): Long? = cmd.ble?.let(RKE_CODES::get)
+
+/** 握手失败是否值得同一轮内立刻重试一次：链路层断开/超时值得，材料/地址问题不值得。 */
+internal fun retryableHandshakeFailure(message: String): Boolean =
+    message.contains("断开") || message.contains("超时") || message.contains("GATT")
 
 internal fun shouldPreferBle(
     cmd: ControlCmd,
@@ -134,7 +147,7 @@ internal fun scanThrottleDelayMs(
 }
 
 internal const val SCAN_WINDOW_MS = 30_500L
-internal const val MAX_SCANS_IN_WINDOW = 4
+internal const val MAX_SCANS_IN_WINDOW = 5
 
 /**
  * 云端：register → get-share-record → download-share-key，落盘 MAC 和加密钥匙材料。
@@ -172,6 +185,11 @@ class AndroidBleKeyGateway @Inject constructor(
     private var cancelBgScan: (() -> Unit)? = null
 
     @Volatile
+    private var presenceWatch = false
+
+    private var watchJob: Job? = null
+
+    @Volatile
     private var lastAutoProbeAt = 0L
 
     @Volatile
@@ -181,6 +199,8 @@ class AndroidBleKeyGateway @Inject constructor(
         combine(_state, link.ready, _offlineLeft) { s, ready, left ->
             s == BleLinkState.Connected && ready && left > 0
         }.stateIn(scope, SharingStarted.Eagerly, false)
+
+    override val connectedRssi: StateFlow<Int?> = link.rssi
 
     init {
         // GATT 掉线只会把 link.ready 打成 false，[_state] 还停在 Connected——
@@ -332,6 +352,125 @@ class AndroidBleKeyGateway @Inject constructor(
         }
     }
 
+    override fun setPresenceWatch(on: Boolean) {
+        if (on == presenceWatch) return
+        presenceWatch = on
+        if (on) {
+            if (watchJob?.isActive != true) {
+                Diag.i("ble", "presence watch on")
+                watchJob = scope.launch {
+                    try {
+                        watchLoop()
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (t: Throwable) {
+                        // 循环异常退出会让靠近检测静默失效，至少留一条日志；下次探测会重新拉起。
+                        Diag.w("ble", "watch loop died ${t.javaClass.simpleName}:${t.message}")
+                    }
+                }
+            }
+        } else {
+            Diag.i("ble", "presence watch off")
+            watchJob?.cancel()
+            watchJob = null
+        }
+    }
+
+    /**
+     * 常驻监视循环：一直在「等车出现在广播里」和「尝试建链」之间循环。
+     * 扫描本身无超时（由蓝牙控制器持续执行），CPU 休眠期间也能在广播到来时被唤醒。
+     */
+    private suspend fun watchLoop() {
+        var backoffMs = 0L
+        var lastWait = ""
+        while (presenceWatch) {
+            val mac = _keyMac.value
+            if (mac.isBlank() || !isBluetoothEnabled()) {
+                val reason = "mac=${mac.ifBlank { "none" }} bt=${isBluetoothEnabled()}"
+                if (reason != lastWait) {
+                    Diag.i("ble", "watch wait $reason")
+                    lastWait = reason
+                }
+                delay(2_000L)
+                continue
+            }
+            lastWait = ""
+            if (link.connectedTo(mac)) {
+                delay(2_000L)
+                continue
+            }
+            val rssi = awaitCarAdvertising(mac)
+            if (rssi == null) {
+                delay(1_000L)
+                continue
+            }
+            // 太远就不去握手：中远距离建链既费电又容易失败。
+            if (rssi < WATCH_MIN_HANDSHAKE_RSSI) {
+                delay(1_000L)
+                continue
+            }
+            val err = io.withLock {
+                if (!presenceWatch) return@withLock "watch-off"
+                if (link.connectedTo(mac)) return@withLock null
+                if (_state.value != BleLinkState.Unavailable) _state.value = BleLinkState.Nearby
+                handshake(mac)
+            }
+            if (err == null) {
+                backoffMs = 0L
+            } else if (err != "watch-off") {
+                backoffMs = if (backoffMs == 0L) 2_000L else (backoffMs * 2).coerceAtMost(10_000L)
+                Diag.w("ble", "watch handshake fail $err retry=${backoffMs}ms")
+                delay(backoffMs)
+            }
+        }
+    }
+
+    /** 持续扫描直到看到目标 MAC 的广播，返回其 RSSI；无超时，靠取消（关监视/关扫描）退出。 */
+    @SuppressLint("MissingPermission")
+    private suspend fun awaitCarAdvertising(mac: String): Int? {
+        val adapter = try {
+            (context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager)?.adapter
+        } catch (_: SecurityException) {
+            null
+        }
+        if (adapter == null || !adapter.isEnabled) {
+            Diag.w("ble", "watch no adapter")
+            return null
+        }
+        val scanner = adapter.bluetoothLeScanner
+        if (scanner == null) {
+            Diag.w("ble", "watch no scanner")
+            return null
+        }
+        Diag.i("ble", "watch scan registering mac=$mac")
+        return suspendCancellableCoroutine { cont ->
+            val cb = object : ScanCallback() {
+                override fun onScanResult(callbackType: Int, result: ScanResult) {
+                    if (result.device?.address.equals(mac, true) && cont.isActive) {
+                        Diag.i("ble", "watch hit rssi=${result.rssi}")
+                        runCatching { scanner.stopScan(this) }
+                        cont.resume(result.rssi)
+                    }
+                }
+
+                override fun onScanFailed(errorCode: Int) {
+                    Diag.w("ble", "watch scan failed code=$errorCode")
+                    if (cont.isActive) cont.resume(null)
+                }
+            }
+            val filter = ScanFilter.Builder().setDeviceAddress(mac.uppercase()).build()
+            val settings = ScanSettings.Builder()
+                .setScanMode(ScanSettings.SCAN_MODE_LOW_POWER)
+                .build()
+            runCatching { scanner.startScan(listOf(filter), settings, cb) }
+                .onFailure {
+                    Diag.w("ble", "watch scan start failed ${it.javaClass.simpleName}")
+                    if (cont.isActive) cont.resume(null)
+                }
+            cont.invokeOnCancellation { runCatching { scanner.stopScan(cb) } }
+        }
+    }
+
     override suspend fun probeNearby(urgent: Boolean, force: Boolean) {
         if (force && urgent) {
             cancelBgScan?.invoke()
@@ -366,7 +505,13 @@ class AndroidBleKeyGateway @Inject constructor(
         if (scanForCar(mac, urgent = urgent, timeoutMs = timeout) != null) return
         // 扫到了就顺手把安全通道建起来。之前只标 Nearby 就收手，
         // 所以上车了 zoom 也一直在走云端远控，车端根本没见过钥匙。
-        handshake(mac)
+        val first = handshake(mac)
+        if (first == null || !retryableHandshakeFailure(first)) return
+        // 车端偶发在订阅通知后断开（日志里 GATT 19），人还站在车边，
+        // 等 1 秒重扫重试一次比等下一轮 25 秒强；只重试一次，失败回归正常节奏。
+        Diag.i("ble", "handshake retry once: $first")
+        delay(HANDSHAKE_RETRY_MS)
+        if (scanForCar(mac, urgent = urgent, timeoutMs = timeout) == null) handshake(mac)
     }
 
     /** 返回 null 表示已鉴权，否则是失败原因。 */
@@ -811,6 +956,9 @@ class AndroidBleKeyGateway @Inject constructor(
         const val SCAN_MANUAL_MS = 6_000L
         const val REPROBE_GAP_MS = 3_000L
         const val REPROBE_SETTLE_MS = 400L
+        const val HANDSHAKE_RETRY_MS = 1_000L
+        /** 常驻监视低于这个 RSSI 就不去建链，省电也省失败重试。 */
+        const val WATCH_MIN_HANDSHAKE_RSSI = -85
         const val PROBE_DEBOUNCE_MS = 1_500L
         const val RECONNECT_SETTLE_MS = 650L
         const val REJECT_RESEND_MS = 500L

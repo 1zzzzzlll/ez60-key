@@ -13,6 +13,11 @@
     <uses-permission android:name="android.permission.READ_CALENDAR" />
     <uses-permission android:name="android.permission.WRITE_CALENDAR" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
 
     <!-- Android 11 起查询别的包要显式声明，否则导航跳转永远认为地图没装。 -->
     <queries>
@@ -163,6 +168,21 @@
         <receiver
             android:name=".widget.WidgetPinnedReceiver"
             android:exported="false" />
+
+        <!-- 无感开闭锁保活服务；connectedDevice 允许从开机广播启动。 -->
+        <service
+            android:name=".service.DigitalKeyService"
+            android:exported="false"
+            android:foregroundServiceType="connectedDevice" />
+
+        <receiver
+            android:name=".service.BootReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
 
         <!-- 驾驶指南 PDF 下到缓存后要交给外部阅读器，只暴露 manuals 这一个目录。 -->
         <provider

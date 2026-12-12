@@ -441,6 +441,8 @@ fun ZoomRoot(
                                 bleKeyMac = app.bleKeyMac,
                                 ble = app.ble,
                                 bleOfflineLeft = app.bleOfflineLeft,
+                                bleRssi = app.bleRssi,
+                                autoKeyEnabled = app.autoKeyEnabled,
                                 onBack = nav::back,
                                 onTheme = appVm::setTheme,
                                 onPaint = appVm::setPaint,
@@ -451,6 +453,10 @@ fun ZoomRoot(
                                 onSwitchVehicle = appVm::switchVehicle,
                                 onRetryKey = {
                                     if (bleReady()) appVm.retryDigitalKey() else blePermissionLauncher.launch(blePermissions)
+                                },
+                                onSetAutoKey = { on ->
+                                    if (on && !bleReady()) blePermissionLauncher.launch(blePermissions)
+                                    appVm.setAutoKeyEnabled(on)
                                 },
                                 onLogout = { appVm.logout(); nav.logout() },
                                 diagHint = diagHint,

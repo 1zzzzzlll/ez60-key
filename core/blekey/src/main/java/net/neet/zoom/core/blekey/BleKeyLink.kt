@@ -19,6 +19,7 @@ import net.neet.zoom.core.common.Diag
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -52,6 +53,13 @@ class BleKeyLink @Inject constructor(
 
     private val _ready = MutableStateFlow(false)
     val ready: StateFlow<Boolean> = _ready.asStateFlow()
+
+    private val _rssi = MutableStateFlow<Int?>(null)
+
+    /** 已鉴权链路的实时信号强度（dBm）。未鉴权/断开为 null。 */
+    val rssi: StateFlow<Int?> = _rssi.asStateFlow()
+
+    private var rssiJob: Job? = null
 
     private var gatt: BluetoothGatt? = null
     private var writeChar: BluetoothGattCharacteristic? = null
@@ -206,6 +214,9 @@ class BleKeyLink @Inject constructor(
         val oldAttempt = activeAttempt
         activeAttempt = 0L
         _ready.value = false
+        rssiJob?.cancel()
+        rssiJob = null
+        _rssi.value = null
         session?.reset()
         if (oldGatt != null) {
             lastCloseAt = SystemClock.elapsedRealtime()
@@ -260,6 +271,17 @@ class BleKeyLink @Inject constructor(
         }
     }
 
+    private fun startRssiPolling() {
+        rssiJob?.cancel()
+        rssiJob = scope.launch {
+            while (_ready.value) {
+                runCatching { gatt?.readRemoteRssi() }
+                delay(RSSI_POLL_MS)
+            }
+        }
+        Diag.i(TAG, "rssi polling start")
+    }
+
     private fun enqueue(frames: List<ByteArray>) {
         if (frames.isEmpty()) return
         scope.launch {
@@ -310,6 +332,12 @@ class BleKeyLink @Inject constructor(
                 )
             }
             return current
+        }
+
+        override fun onReadRemoteRssi(g: BluetoothGatt, rssi: Int, status: Int) {
+            if (status == BluetoothGatt.GATT_SUCCESS && activeAttempt == attempt) {
+                _rssi.value = rssi
+            }
         }
 
         override fun onConnectionStateChange(g: BluetoothGatt, status: Int, newState: Int) {
@@ -539,6 +567,7 @@ class BleKeyLink @Inject constructor(
                 is DkEvent.AuthSuccess -> {
                     _ready.value = true
                     Diag.i(TAG, "auth ok")
+                    startRssiPolling()
                     authGate?.complete(Result.success(Unit))
                 }
                 is DkEvent.AuthFail -> {
@@ -569,6 +598,7 @@ class BleKeyLink @Inject constructor(
         const val LINK_DOWN_POLL_MS = 100L
         const val RECENT_CLOSE_MS = 1_000L
         const val RKE_TIMEOUT_MS = 3_000L
+        const val RSSI_POLL_MS = 3_000L
         /** 单次超时补发一次。中距离偶发丢帧靠这一次兜回来，最坏多等一个 [RKE_TIMEOUT_MS]。 */
         const val RKE_ATTEMPTS = 2
         const val WRITE_GAP_MS = 100L

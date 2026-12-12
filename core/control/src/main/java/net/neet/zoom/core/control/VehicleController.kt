@@ -373,9 +373,17 @@ class VehicleController @Inject constructor(
 
     fun setBleForeground(foreground: Boolean) = ble.setForeground(foreground)
 
+    fun setBlePresenceWatch(on: Boolean) = ble.setPresenceWatch(on)
+
     val bleKeyReady: StateFlow<Boolean> = ble.keyReady
     val bleKeyMac: StateFlow<String> = ble.keyMac
     val bleOfflineLeft: StateFlow<Int> = ble.offlineLeft
+
+    /** 数字钥匙链路的实时信号强度（dBm），自动开闭锁与设置页展示用。 */
+    val bleRssi: StateFlow<Int?> = ble.connectedRssi
+
+    /** 自动开闭锁专用：只走蓝牙 RKE，失败不回落云端、不弹 PIN。 */
+    suspend fun sendBleRke(cmd: ControlCmd): Result<Unit> = ble.sendRke(cmd)
 
     /** 界面拿它把长按降级成单击，见 `ControlCmd.confirmVia`。 */
     val bleRkeReady: StateFlow<Boolean> = ble.rkeReady
