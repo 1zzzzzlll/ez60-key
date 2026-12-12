@@ -104,6 +104,8 @@ data class VehicleSnapshot(
     val health: VehicleHealth = VehicleHealth(),
     val syncedAt: String = "尚未同步",
     val stale: Boolean = true,
+    /** 缺失的电源状态不能使用各字段的默认 0 来判断车辆是否下电。 */
+    val powerStateKnown: Boolean = false,
 ) {
     /**
      * 门锁状态：0=LOCKED，1=UNLOCKED，主驾锁 == 1 时视为未锁。

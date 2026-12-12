@@ -39,6 +39,7 @@ class CloudControlImpl @Inject constructor(
         request: ControlRequest,
         onStage: (HudStage) -> Unit,
         awaitAck: Boolean,
+        onPinAccepted: () -> Unit,
     ): Outcome<Unit> {
         if (session.token.isBlank() || session.carId.isBlank()) {
             return Outcome.Err("未绑定车辆，无法下发")
@@ -48,7 +49,7 @@ class CloudControlImpl @Inject constructor(
             return Outcome.Err(PIN_REQUIRED)
         }
         if (session.useMqttCondition) {
-            return executeMqtt(session, request, pin, onStage, awaitAck)
+            return executeMqtt(session, request, pin, onStage, awaitAck, onPinAccepted)
         }
         onStage(HudStage.Auth)
         Diag.i(
@@ -61,6 +62,7 @@ class CloudControlImpl @Inject constructor(
             is Outcome.Err -> return sent
         }
         if (taskId.isBlank()) return Outcome.Err("服务未返回任务号")
+        if (pin.length == 6) onPinAccepted()
         onStage(HudStage.Send)
         if (!awaitAck) return Outcome.Ok(Unit)
         return pollResult(session, taskId, request.cmd)
@@ -72,6 +74,7 @@ class CloudControlImpl @Inject constructor(
         pin: String,
         onStage: (HudStage) -> Unit,
         awaitAck: Boolean,
+        onPinAccepted: () -> Unit,
     ): Outcome<Unit> {
         if (request.cmd == ControlCmd.UpCarCondition) {
             onStage(HudStage.Send)
@@ -87,6 +90,7 @@ class CloudControlImpl @Inject constructor(
         if (spec.needPinCheck) {
             val checked = checkMqttPin(session, request.cmd.cloud, pin)
             if (checked is Outcome.Err) return checked
+            if (pin.length == 6) onPinAccepted()
         }
         onStage(HudStage.Send)
         return mqtt.sendCommand(
@@ -109,7 +113,7 @@ class CloudControlImpl @Inject constructor(
             when (verify) {
                 is Outcome.Ok -> unwrapData(verify.value).str("pinVerifyCode", "verifyCode", "data")
                     .ifBlank { verify.value.str("data") }
-                is Outcome.Err -> return mapControlUnitErr(verify, hadPin)
+                is Outcome.Err -> return mapControlUnitErr(verify, hadPin = false)
             }
         } else {
             ""
@@ -121,7 +125,7 @@ class CloudControlImpl @Inject constructor(
         val pub = when (key) {
             is Outcome.Ok -> unwrapData(key.value).str("publicKey", "pubKey", "data")
                 .ifBlank { key.value.str("data") }
-            is Outcome.Err -> return mapControlUnitErr(key, hadPin)
+            is Outcome.Err -> return mapControlUnitErr(key, hadPin = false)
         }
         if (pub.isBlank()) return Outcome.Err("未拿到控车公钥")
         val payload = buildJsonObject {
@@ -368,7 +372,7 @@ class CloudControlImpl @Inject constructor(
         val verifyCode = when (verify) {
             is Outcome.Ok -> unwrapData(verify.value).str("pinVerifyCode", "verifyCode", "data")
                 .ifBlank { verify.value.str("data") }
-            is Outcome.Err -> return mapControlErr(verify, hadPin)
+            is Outcome.Err -> return mapControlErr(verify)
         }
         val key = client.get(
             "/app-third/api/v2/security/key",
@@ -377,7 +381,7 @@ class CloudControlImpl @Inject constructor(
         val pub = when (key) {
             is Outcome.Ok -> unwrapData(key.value).str("publicKey", "pubKey", "data")
                 .ifBlank { key.value.str("data") }
-            is Outcome.Err -> return mapControlErr(key, hadPin)
+            is Outcome.Err -> return mapControlErr(key)
         }
         if (pub.isBlank()) return Outcome.Err("未拿到控车公钥")
         val payload = buildJsonObject {
@@ -467,8 +471,10 @@ internal fun mapControlError(err: Outcome.Err, hadPin: Boolean = false): Outcome
     return when {
         code == "1004" || code == "1005" ->
             Outcome.Err(CloudControlImpl.SMS_REQUIRED, code = if (code == "1005") "1005" else "1004")
+        code == "5" -> Outcome.Err("尚未设置控车 PIN，请先在官方 App 里设置", code = code)
+        m.contains("短信") -> Outcome.Err(CloudControlImpl.SMS_REQUIRED, code = "1004")
         code == "3" || needsPinMessage(m) ->
-            if (hadPin) {
+            if (hadPin && reportsWrongPin(m, code)) {
                 Outcome.Err(
                     CloudControlImpl.PIN_REQUIRED,
                     cause = IllegalStateException(m.ifBlank { "控车 PIN 码错误，请重试" }),
@@ -477,18 +483,24 @@ internal fun mapControlError(err: Outcome.Err, hadPin: Boolean = false): Outcome
             } else {
                 Outcome.Err(CloudControlImpl.PIN_REQUIRED, code = code)
             }
-        code == "5" -> Outcome.Err("尚未设置控车 PIN，请先在官方 App 里设置", code = code)
-        m.contains("短信") -> Outcome.Err(CloudControlImpl.SMS_REQUIRED, code = "1004")
         else -> err
     }
 }
 
 private fun needsPinMessage(message: String): Boolean {
     val m = message.lowercase()
-    return m.contains("pin") ||
-        m.contains("鉴权") ||
-        m.contains("控车码") ||
-        m.contains("密码")
+    return m.contains("pin") || m.contains("控车码") || m.contains("控车密码")
+}
+
+private fun reportsWrongPin(message: String, code: String): Boolean {
+    val m = message.lowercase()
+    if (m.contains("验证码") || m.contains("verifycode") || m.contains("challenge")) return false
+    if (needsPinMessage(m) &&
+        listOf("错误", "不正确", "不匹配", "不一致", "wrong", "incorrect", "mismatch").any(m::contains)
+    ) return true
+    // Code 3 also represents an initial challenge. A continued challenge, expired nonce or
+    // transport/auth failure must not erase a PIN that previously worked.
+    return code == "3" && (m.isBlank() || m == "密码错误")
 }
 
 /**

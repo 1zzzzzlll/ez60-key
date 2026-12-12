@@ -11,11 +11,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
+import androidx.wear.compose.material3.SwitchButton
 import net.neet.zoom.wear.BuildConfig
 import net.neet.zoom.wear.data.AccentChoice
 
 @Composable
-internal fun SettingsScreen(state: WatchUiState, vm: WatchViewModel) {
+internal fun SettingsScreen(state: WatchUiState, vm: WatchViewModel, setProximity: (Boolean) -> Unit) {
     val session = state.session
     val car = listOfNotNull(session?.plate, session?.displaySeries)
         .filter { it.isNotBlank() }
@@ -36,6 +37,25 @@ internal fun SettingsScreen(state: WatchUiState, vm: WatchViewModel) {
                     WatchText(state.keyError, size = WatchTextSize.Small, color = watchErrorColor())
                 }
             }
+        }
+        item {
+            SwitchButton(
+                checked = state.automation.proximity,
+                onCheckedChange = setProximity,
+                modifier = Modifier.fillMaxWidth(),
+                enabled = session?.iovReady == true,
+                label = { WatchText("蓝牙自动解闭锁") },
+                secondaryLabel = { WatchText("靠近解锁，离开闭锁", size = WatchTextSize.Small) },
+            )
+        }
+        item {
+            SwitchButton(
+                checked = state.automation.sentryOnLock,
+                onCheckedChange = vm::setSentryOnLock,
+                modifier = Modifier.fillMaxWidth(),
+                enabled = session?.iovReady == true,
+                label = { WatchText("锁车自动开启哨兵") },
+            )
         }
         item { WatchButton("外观：${themeLabel(state.theme)}", vm::cycleTheme, primary = false) }
         item {

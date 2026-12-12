@@ -69,6 +69,15 @@ class BleChannelPolicyTest {
     }
 
     @Test
+    fun `手表主动查找模式可以在还未发现车辆时先试蓝牙`() {
+        listOf(BleLinkState.Idle, BleLinkState.Scanning).forEach { state ->
+            assertTrue(shouldPreferBle(ControlCmd.UnLockDoor, true, 10, true, state, discover = true))
+            assertFalse(shouldPreferBle(ControlCmd.OpenAir, true, 10, true, state, discover = true))
+            assertFalse(shouldPreferBle(ControlCmd.LockDoor, false, 10, true, state, discover = true))
+        }
+    }
+
+    @Test
     fun `扫描频率限制在窗口内前4次无延迟 第5次等待至窗口滑出`() {
         val t0 = 100_000L
         assertEquals(0L, scanThrottleDelayMs(listOf(t0, t0 + 1_000L, t0 + 2_000L), nowMs = t0 + 3_000L))

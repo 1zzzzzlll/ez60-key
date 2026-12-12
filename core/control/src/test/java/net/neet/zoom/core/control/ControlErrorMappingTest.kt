@@ -45,6 +45,17 @@ class ControlErrorMappingTest {
     }
 
     @Test
+    fun `重复挑战和临时鉴权失败不会被当作已保存 PIN 错误`() {
+        val challenge = Outcome.Err("需要控车PIN", code = "3")
+        val error = assertIs<Outcome.Err>(mapControlError(challenge, hadPin = true))
+        assertEquals(CloudControlImpl.PIN_REQUIRED, error.message)
+        assertNotEquals(CloudControlImpl.PIN_WRONG_CODE, error.code)
+
+        val transient = Outcome.Err("鉴权服务暂时不可用", code = "500")
+        assertEquals(transient, mapControlError(transient, hadPin = true))
+    }
+
+    @Test
     fun `网关 code 4000 说上一条没完成 要等它跑完再发`() {
         assertTrue(isPreviousUnfinished(Outcome.Err("上一个指令还没完成", code = "4000")))
     }

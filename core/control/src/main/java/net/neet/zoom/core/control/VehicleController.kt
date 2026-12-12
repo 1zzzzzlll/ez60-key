@@ -32,6 +32,7 @@ interface CloudControl {
         request: ControlRequest,
         onStage: (HudStage) -> Unit = {},
         awaitAck: Boolean = true,
+        onPinAccepted: () -> Unit = {},
     ): Outcome<Unit>
 
     suspend fun sendRiskSms(session: Session): Outcome<Unit>
@@ -68,6 +69,10 @@ class VehicleController @Inject constructor(
      */
     suspend fun submit(
         request: ControlRequest,
+        discoverBle: Boolean = false,
+        bleOnly: Boolean = false,
+        onCloudResult: (Outcome<Unit>) -> Unit = {},
+        onPinAccepted: () -> Unit = {},
         onWaiting: suspend () -> Unit = {},
     ): Outcome<Unit> {
         val session = sessions.current() ?: return Outcome.Err("未登录")
@@ -78,8 +83,24 @@ class VehicleController @Inject constructor(
                 onWaiting()
             }
         }
-        return gate.enter(request, announce) { runCommand(request, session, announce) }
+        return gate.enter(request.copy(pin = null), announce) {
+            val active = sessions.current()
+            if (active == null || active.carId != session.carId || active.iovUserId != session.iovUserId ||
+                active.mobile != session.mobile
+            ) return@enter Outcome.Err("控车账号或车辆已切换")
+            runCommand(request, active, announce, discoverBle, bleOnly, onCloudResult, onPinAccepted)
+        }
     }
+
+    suspend fun submitProximity(
+        cmd: ControlCmd, carId: String, userId: String, allowed: () -> Boolean,
+    ): Outcome<Unit> = gate.silent {
+        val result = ble.sendProximityRke(cmd, carId, userId, allowed)
+        if (result.isSuccess) Outcome.Ok(Unit)
+        else Outcome.Err(friendlyMessage(result.exceptionOrNull()?.message.orEmpty()))
+    }
+
+    suspend fun readProximityRssi(): Int? = ble.readProximityRssi()
 
     /**
      * 拿到闸门之后真正下发。网关回「上一条未完成」不当失败：
@@ -89,6 +110,10 @@ class VehicleController @Inject constructor(
         request: ControlRequest,
         session: Session,
         announce: suspend () -> Unit,
+        discoverBle: Boolean,
+        bleOnly: Boolean,
+        onCloudResult: (Outcome<Unit>) -> Unit,
+        onPinAccepted: () -> Unit,
     ): Outcome<Unit> {
         val cmd = request.cmd
         var channel = ControlChannel.Cloud
@@ -97,9 +122,9 @@ class VehicleController @Inject constructor(
             val sent = sendWhenPreviousDone(
                 waitMs = BUSY_WAIT_MS,
                 retryMs = BUSY_RETRY_MS,
-                attempt = {
-                    val preferBle = ble.canHandle(cmd)
-                    channel = if (preferBle) ControlChannel.Ble else ControlChannel.Cloud
+                attempt = attempt@{
+                    val preferBle = ble.canHandle(cmd, discover = discoverBle && !bleOnly)
+                    channel = if (preferBle || bleOnly) ControlChannel.Ble else ControlChannel.Cloud
                     if (first) {
                         net.neet.zoom.core.common.Diag.i(
                             "ctl",
@@ -124,7 +149,7 @@ class VehicleController @Inject constructor(
                     // 实际却因为 canHandle 要求已连接而根本没走蓝牙。
                     val out = if (preferBle) {
                         if (first && ble.rkeReady.value) showStage(cmd, HudStage.Auth, ControlChannel.Ble)
-                        val bleOut = ble.sendRke(cmd)
+                        val bleOut = ble.sendRke(cmd, discover = discoverBle && !bleOnly)
                         if (bleOut.isSuccess) {
                             net.neet.zoom.core.common.Diag.i("ctl", "ble ok ${cmd.cloud}")
                             channel = ControlChannel.Ble
@@ -133,6 +158,7 @@ class VehicleController @Inject constructor(
                             // 带上蓝牙那边的原话。「近车未响应」把「钥匙额度用尽」「鉴权失败」
                             // 这些能说清的原因全盖掉了，用户只会觉得站在车边还要输 PIN 莫名其妙。
                             val why = bleOut.exceptionOrNull()?.message?.takeIf { it.isNotBlank() } ?: "近车未响应"
+                            if (bleOnly) return@attempt Outcome.Err(why)
                             net.neet.zoom.core.common.Diag.w("ctl", "ble fail ${cmd.cloud}: $why → cloud")
                             channel = ControlChannel.Cloud
                             if (first) {
@@ -144,10 +170,12 @@ class VehicleController @Inject constructor(
                                     )
                                 }
                             }
-                            sendViaCloud(request, session, first)
+                            sendViaCloud(request, session, first, onPinAccepted).also(onCloudResult)
                         }
+                    } else if (bleOnly) {
+                        Outcome.Err("蓝牙未就绪，云端开尾门请长按确认")
                     } else {
-                        sendViaCloud(request, session, first)
+                        sendViaCloud(request, session, first, onPinAccepted).also(onCloudResult)
                     }
                     first = false
                     out
@@ -155,7 +183,7 @@ class VehicleController @Inject constructor(
                 onWaiting = announce,
                 waiting = {
                     net.neet.zoom.core.common.Diag.i("ctl", "wait previous ${cmd.cloud}")
-                    emit(request.waitingHud(gate.queued))
+                    emit(request.copy(pin = null).waitingHud(gate.queued))
                 },
             )
             finish(cmd, channel, sent)
@@ -167,7 +195,9 @@ class VehicleController @Inject constructor(
         }
     }
 
-    private suspend fun sendViaCloud(request: ControlRequest, session: Session, first: Boolean): Outcome<Unit> =
+    private suspend fun sendViaCloud(
+        request: ControlRequest, session: Session, first: Boolean, onPinAccepted: () -> Unit,
+    ): Outcome<Unit> =
         cloud.execute(
             session,
             request,
@@ -176,6 +206,7 @@ class VehicleController @Inject constructor(
                 if (!first && stage != HudStage.Send) return@execute
                 showStage(request.cmd, stage, ControlChannel.Cloud)
             },
+            onPinAccepted = onPinAccepted,
         )
 
     private fun showStage(cmd: ControlCmd, stage: HudStage, channel: ControlChannel) {

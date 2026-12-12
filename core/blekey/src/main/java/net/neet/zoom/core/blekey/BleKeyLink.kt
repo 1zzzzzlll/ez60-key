@@ -69,6 +69,9 @@ class BleKeyLink @Inject constructor(
     private var rkeGate: CompletableDeferred<Int>? = null
 
     @Volatile
+    private var rssiGate: CompletableDeferred<Int?>? = null
+
+    @Volatile
     private var lastCloseAt = 0L
 
     fun connectedTo(address: String): Boolean = verifyConnectionAlive(address)
@@ -104,7 +107,7 @@ class BleKeyLink @Inject constructor(
     }
 
     /** 建链 + 鉴权。返回成功表示安全通道已建立，可以下发 RKE。 */
-    suspend fun connect(address: String, material: DkKeyMaterial): Result<Unit> {
+    suspend fun connect(address: String, material: DkKeyMaterial, scannedDevice: BluetoothDevice? = null): Result<Unit> {
         if (!material.valid()) return Result.failure(IllegalStateException("钥匙材料不完整，需要重新下载"))
         if (connectedTo(address)) return Result.success(Unit)
         val adapter = runCatching {
@@ -113,11 +116,11 @@ class BleKeyLink @Inject constructor(
         if (!runCatching { adapter.isEnabled }.getOrDefault(false)) {
             return Result.failure(IllegalStateException("蓝牙未开启"))
         }
-        val device = runCatching { adapter.getRemoteDevice(address.uppercase()) }.getOrNull()
+        val device = scannedDevice ?: runCatching { adapter.getRemoteDevice(address.uppercase()) }.getOrNull()
             ?: return Result.failure(IllegalStateException("蓝牙地址非法：$address"))
 
         // 未配对时先 createBond，配对完成后再 connectGatt。
-        if (device.bondState == BluetoothDevice.BOND_NONE && !awaitBond(device)) {
+        if (device.bondState != BluetoothDevice.BOND_BONDED && !awaitBond(device)) {
             return Result.failure(IllegalStateException("车辆蓝牙配对未完成"))
         }
 
@@ -150,8 +153,13 @@ class BleKeyLink @Inject constructor(
         }
         gatt = created
         Diag.i(TAG, "connect#$attempt issued gatt=${gattId(created)}")
-        val result = withTimeoutOrNull(CONNECT_TIMEOUT_MS) { gate.await() }
-        authGate = null
+        var completed = false
+        val result = try {
+            withTimeoutOrNull(CONNECT_TIMEOUT_MS) { gate.await() }.also { completed = true }
+        } finally {
+            authGate = null
+            if (!completed) close("connect-cancelled")
+        }
         if (result == null) {
             Diag.w(TAG, "connect#$attempt timeout elapsed=${elapsed(startedAt)}ms")
             close("connect-timeout")
@@ -184,8 +192,11 @@ class BleKeyLink @Inject constructor(
             val gate = CompletableDeferred<Int>()
             rkeGate = gate
             enqueue(s.rkeWrites(code))
-            val result = withTimeoutOrNull(RKE_TIMEOUT_MS) { gate.await() }
-            rkeGate = null
+            val result = try {
+                withTimeoutOrNull(RKE_TIMEOUT_MS) { gate.await() }
+            } finally {
+                rkeGate = null
+            }
             when (result) {
                 DkAuthSession.RKE_OK -> return Result.success(Unit)
                 null -> Unit // 超时，进入下一次补发
@@ -197,6 +208,20 @@ class BleKeyLink @Inject constructor(
         return Result.failure(IllegalStateException("蓝牙控车超时"))
     }
 
+    // Gateway 持有与 RKE 共用的互斥锁，避免在 GATT 正写入时请求 RSSI。
+    suspend fun readRssi(): Int? {
+        val current = gatt ?: return null
+        if (!_ready.value) return null
+        val gate = CompletableDeferred<Int?>()
+        rssiGate = gate
+        return try {
+            if (!runCatching { current.readRemoteRssi() }.getOrDefault(false)) null
+            else withTimeoutOrNull(900L) { gate.await() }
+        } finally {
+            rssiGate = null
+        }
+    }
+
     fun close() {
         close("requested")
     }
@@ -206,6 +231,7 @@ class BleKeyLink @Inject constructor(
         val oldAttempt = activeAttempt
         activeAttempt = 0L
         _ready.value = false
+        rssiGate?.complete(null)
         session?.reset()
         if (oldGatt != null) {
             lastCloseAt = SystemClock.elapsedRealtime()
@@ -253,8 +279,15 @@ class BleKeyLink @Inject constructor(
         val filter = IntentFilter(BluetoothDevice.ACTION_BOND_STATE_CHANGED)
         runCatching { context.registerReceiver(receiver, filter) }
         return try {
-            if (!runCatching { device.createBond() }.getOrDefault(false)) return false
-            withTimeoutOrNull(BOND_TIMEOUT_MS) { gate.await() } ?: false
+            when (device.bondState) {
+                BluetoothDevice.BOND_BONDED -> true
+                else -> {
+                    if (device.bondState != BluetoothDevice.BOND_BONDING &&
+                        !runCatching { device.createBond() }.getOrDefault(false)
+                    ) return false
+                    withTimeoutOrNull(BOND_TIMEOUT_MS) { gate.await() } ?: false
+                }
+            }
         } finally {
             runCatching { context.unregisterReceiver(receiver) }
         }
@@ -339,6 +372,7 @@ class BleKeyLink @Inject constructor(
                 BluetoothProfile.STATE_DISCONNECTED -> {
                     _ready.value = false
                     session?.reset()
+                    rssiGate?.complete(null)
                     rkeGate?.complete(RKE_DISCONNECTED)
                     authGate?.complete(
                         Result.failure(
@@ -348,6 +382,12 @@ class BleKeyLink @Inject constructor(
                     runCatching { g.close() }
                     if (this@BleKeyLink.gatt === g) this@BleKeyLink.gatt = null
                 }
+            }
+        }
+
+        override fun onReadRemoteRssi(g: BluetoothGatt, rssi: Int, status: Int) {
+            if (active(g, "rssi")) {
+                rssiGate?.complete(rssi.takeIf { status == BluetoothGatt.GATT_SUCCESS && it in -127..-1 })
             }
         }
 

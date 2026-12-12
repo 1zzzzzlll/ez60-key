@@ -288,6 +288,7 @@ class VehicleRepository @Inject constructor(
             vehicleTemperature = d.deepStr("vehicleTemperature", "insideTemp"),
             frontReqWindLevel = frontWind,
             powerStatusFeedBack = d.deepInt("powerStatusFeedBack", "BCM_PowerStatusFeedback"),
+            powerStateKnown = d.deepStr("powerStatusFeedBack", "BCM_PowerStatusFeedback").toDoubleOrNull() in setOf(0.0, 1.0, 2.0, 3.0),
             vehicleSpeed = d.deepDouble("vehicleSpeed", "speed"),
             accStatus = d.deepInt("accStatus"),
             airConditioningHairRatings = hairRatings,

@@ -34,11 +34,13 @@ import net.neet.zoom.core.wearsync.SyncedAccent
 import net.neet.zoom.core.wearsync.SyncedAccentSource
 import net.neet.zoom.wear.control.WatchClock
 import net.neet.zoom.wear.control.WatchControl
+import net.neet.zoom.wear.control.AutomationEvent
 import net.neet.zoom.wear.data.AccentChoice
 import net.neet.zoom.wear.data.CarTitleStore
 import net.neet.zoom.wear.data.StatusStore
 import net.neet.zoom.wear.data.ThemeStore
 import net.neet.zoom.wear.data.WatchAccentColour
+import net.neet.zoom.wear.data.WatchAutomation
 import net.neet.zoom.wear.tile.CarTileAction
 import net.neet.zoom.wear.update.InstallEvent
 import net.neet.zoom.wear.update.WatchRelease
@@ -69,6 +71,10 @@ private class FakeControl : WatchControl {
     override val bleState = MutableStateFlow(BleLinkState.Idle)
     override val bleKeyReady = MutableStateFlow(true)
     override val bleRkeReady = MutableStateFlow(false)
+    override val automation = MutableStateFlow(WatchAutomation())
+    override val automationEvents = MutableSharedFlow<AutomationEvent>()
+    var bluetoothPermissionChanges = 0
+    val bleOnlySubmits = mutableListOf<ControlCmd>()
 
     var probeGate: CompletableDeferred<Unit>? = null
     var verifyGate: CompletableDeferred<Unit>? = null
@@ -95,6 +101,10 @@ private class FakeControl : WatchControl {
     }
 
     override fun syncKey() = Unit
+    override fun onBluetoothPermissionsChanged() { bluetoothPermissionChanges++ }
+    override fun setProximity(enabled: Boolean) { automation.value = automation.value.copy(proximity = enabled) }
+    override fun setSentryOnLock(enabled: Boolean) { automation.value = automation.value.copy(sentryOnLock = enabled) }
+    override suspend fun afterLock(sensitivity: Int) = Unit
 
     override suspend fun ensureKey(): Outcome<String> {
         keyCalls++
@@ -119,9 +129,10 @@ private class FakeControl : WatchControl {
 
     override fun isBluetoothEnabled(): Boolean = true
 
-    override suspend fun submit(request: ControlRequest): Outcome<Unit> {
+    override suspend fun submit(request: ControlRequest, bleOnly: Boolean): Outcome<Unit> {
         submitGate?.await()
         submits += request
+        if (bleOnly) bleOnlySubmits += request.cmd
         return results.removeFirstOrNull() ?: Outcome.Ok(Unit)
     }
 

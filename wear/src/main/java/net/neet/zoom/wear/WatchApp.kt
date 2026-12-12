@@ -19,12 +19,20 @@ class WatchApp : Application() {
     override fun onCreate() {
         super.onCreate()
         // 手表上不方便导出日志文件，调试包把诊断日志送进 logcat，标签 zoom。
-        Diag.install { if (BuildConfig.DEBUG) Log.d("zoom", it) }
+        Diag.install { line ->
+            if (BuildConfig.DEBUG || (BuildConfig.WEAR_DIAGNOSTICS && localControlDiagnostic.containsMatchIn(line))) {
+                Log.d("zoom", line)
+            }
+        }
         tileTheme.observe(scope)
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         tileTheme.configurationChanged(newConfig)
+    }
+
+    private companion object {
+        val localControlDiagnostic = Regex(""" [IWE]/(ble|BleKeyLink|ctl|wear-proximity|wear-climate) """)
     }
 }

@@ -7,6 +7,7 @@ import net.neet.zoom.core.model.Session
 import net.neet.zoom.core.model.ThemeMode
 import net.neet.zoom.core.model.VehicleSnapshot
 import net.neet.zoom.wear.data.AccentChoice
+import net.neet.zoom.wear.data.WatchAutomation
 
 enum class ChannelStatus(val label: String) {
     Ble("蓝牙已连接"),
@@ -46,6 +47,7 @@ data class WatchUiState(
     val busy: String = "",
     val theme: ThemeMode = ThemeMode.System,
     val settingsOpen: Boolean = false,
+    val automation: WatchAutomation = WatchAutomation(),
     val accentPickerOpen: Boolean = false,
     val accentChoice: AccentChoice = AccentChoice.FollowPhone,
     val update: UpdateUiState = UpdateUiState(),

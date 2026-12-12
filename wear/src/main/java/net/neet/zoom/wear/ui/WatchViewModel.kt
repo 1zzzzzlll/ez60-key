@@ -37,6 +37,7 @@ import net.neet.zoom.core.wearsync.SyncedAccent
 import net.neet.zoom.core.wearsync.SyncedAccentSource
 import net.neet.zoom.wear.control.WatchClock
 import net.neet.zoom.wear.control.WatchControl
+import net.neet.zoom.wear.control.AutomationEvent
 import net.neet.zoom.wear.data.AccentChoice
 import net.neet.zoom.wear.data.CarTitleStore
 import net.neet.zoom.wear.data.StatusStore
@@ -98,6 +99,18 @@ class WatchViewModel @Inject constructor(
         viewModelScope.launch {
             launch { control.session.collect { applySession(it) } }
             launch { control.hud.collect { applyHud(it) } }
+            launch { control.automation.collect { mode -> _state.update { it.copy(automation = mode) } } }
+            launch {
+                control.automationEvents.collect { event ->
+                    if (_state.value.session == null) return@collect
+                    when (event) {
+                        is AutomationEvent.Applied -> applied(event.request)
+                        is AutomationEvent.SentryFailed -> _state.update {
+                            it.copy(notice = "车辆已锁，自动开哨兵失败：${friendlyMessage(event.reason)}")
+                        }
+                    }
+                }
+            }
             launch { themeStore.theme.collect { mode -> _state.update { it.copy(theme = mode) } } }
             launch { themeStore.accentChoice.collect { mode -> _state.update { it.copy(accentChoice = mode) } } }
             launch {
@@ -207,6 +220,14 @@ class WatchViewModel @Inject constructor(
             }
         }
     }
+
+    fun onBluetoothPermissionsChanged(granted: Boolean) {
+        control.onBluetoothPermissionsChanged()
+        if (granted && foreground && _state.value.session != null) enterForeground()
+    }
+
+    fun setProximity(enabled: Boolean) = control.setProximity(enabled)
+    fun setSentryOnLock(enabled: Boolean) = control.setSentryOnLock(enabled)
 
     fun openSettings() {
         _state.update { it.copy(settingsOpen = true) }
@@ -392,11 +413,11 @@ class WatchViewModel @Inject constructor(
         }
     }
 
-    fun onTap(request: ControlRequest) {
+    fun onTap(request: ControlRequest, bleOnly: Boolean = false) {
         if (_state.value.auth != null || _state.value.busy.isNotBlank()) return
         // 另一条指令开始时，尚未下发的调温作废，否则它会在关空调之后又把空调打开；已经发出的调温照常执行。
         if (tempSending == 0) tempJob?.cancel()
-        viewModelScope.launch { run(request) }
+        viewModelScope.launch { run(request, bleOnly) }
     }
 
     internal fun onTileAction(action: CarTileAction) {
@@ -442,7 +463,7 @@ class WatchViewModel @Inject constructor(
                 }
                 CarTileAction.Sentry -> sentryRequest(current.vehicle)
             }
-            if (request != null) run(request)
+            if (request != null) run(request, bleOnly = request.cmd == ControlCmd.OpenTrunk)
         }
     }
 
@@ -454,7 +475,9 @@ class WatchViewModel @Inject constructor(
     fun openTrunk() = onTap(ControlRequest(ControlCmd.OpenTrunk))
 
     fun trunkTap() {
-        if (_state.value.channel == ChannelStatus.Ble) openTrunk() else trunkHoldHint()
+        if (_state.value.channel == ChannelStatus.Ble) {
+            onTap(ControlRequest(ControlCmd.OpenTrunk), bleOnly = true)
+        } else trunkHoldHint()
     }
 
     fun trunkHoldHint() = _state.update { it.copy(notice = "开尾门请长按确认") }
@@ -502,15 +525,12 @@ class WatchViewModel @Inject constructor(
 
     fun confirmPin(code: String) {
         val prompt = _state.value.auth as? AuthPrompt.Pin ?: return
-        if (code.length != 6) return
+        if (code.length != 6 || code.any { it !in '0'..'9' }) return
         viewModelScope.launch {
             _state.update { it.copy(auth = null) }
             val sent = prompt.request.copy(pin = code)
-            when (val out = control.submit(sent)) {
-                is Outcome.Ok -> applied(sent)
-                // 带着已经提交过的请求走验证：服务端接着要求短信验证时，验证后的重发还要带着 PIN。
-                is Outcome.Err -> escalate(sent, out)
-            }
+            // 服务端接着要求短信验证时，验证后的重发还要带着 PIN。
+            resend(sent)
         }
     }
 
@@ -538,17 +558,14 @@ class WatchViewModel @Inject constructor(
 
     fun resendSms() = sendRiskSms()
 
-    private suspend fun run(request: ControlRequest) {
+    private suspend fun run(request: ControlRequest, bleOnly: Boolean = false) {
         _state.update { it.copy(notice = "") }
         // 正在寻找车辆时先等这一轮结束：人在车边就能走蓝牙，免输 PIN。空调没有蓝牙通道，不用等。
         if (request.cmd.ble != null) {
             val scan = probeJob?.takeIf { it.isActive } ?: scanIfIdle()
             withTimeoutOrNull(PROBE_WAIT_MS) { scan?.join() }
         }
-        when (val out = control.submit(request)) {
-            is Outcome.Ok -> applied(request)
-            is Outcome.Err -> escalate(request, out)
-        }
+        resend(request, bleOnly)
     }
 
     /**
@@ -565,10 +582,13 @@ class WatchViewModel @Inject constructor(
         return job
     }
 
-    private suspend fun resend(request: ControlRequest) {
-        when (val out = control.submit(request)) {
-            is Outcome.Ok -> applied(request)
-            is Outcome.Err -> escalate(request, out)
+    private suspend fun resend(request: ControlRequest, bleOnly: Boolean = false) {
+        when (val out = control.submit(request, bleOnly)) {
+            is Outcome.Ok -> {
+                applied(request)
+                if (request.cmd == ControlCmd.LockDoor) control.afterLock(_state.value.vehicle.sentryLv)
+            }
+            is Outcome.Err -> if (bleOnly) trunkHoldHint() else escalate(request, out)
         }
     }
 
@@ -686,7 +706,10 @@ class WatchViewModel @Inject constructor(
         if (carChanged) {
             // 换车后更新状态会整个重建，还在进行的检查或下载要一起停掉。
             updateJob?.cancel()
-            _state.value = WatchUiState(session = session, theme = themeStore.theme.value, accentChoice = themeStore.accentChoice.value)
+            _state.value = WatchUiState(
+                session = session, theme = themeStore.theme.value, accentChoice = themeStore.accentChoice.value,
+                automation = control.automation.value,
+            )
         } else {
             _state.update { it.copy(session = session) }
         }
