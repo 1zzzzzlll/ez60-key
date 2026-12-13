@@ -92,16 +92,6 @@ class VehicleController @Inject constructor(
         }
     }
 
-    suspend fun submitProximity(
-        cmd: ControlCmd, carId: String, userId: String, allowed: () -> Boolean,
-    ): Outcome<Unit> = gate.silent {
-        val result = ble.sendProximityRke(cmd, carId, userId, allowed)
-        if (result.isSuccess) Outcome.Ok(Unit)
-        else Outcome.Err(friendlyMessage(result.exceptionOrNull()?.message.orEmpty()))
-    }
-
-    suspend fun readProximityRssi(): Int? = ble.readProximityRssi()
-
     /**
      * 拿到闸门之后真正下发。网关回「上一条未完成」不当失败：
      * 转为等待并自动重发，直到车端收下或等满 [BUSY_WAIT_MS]，见 [sendWhenPreviousDone]。
@@ -403,6 +393,8 @@ class VehicleController @Inject constructor(
         ble.probeNearby(urgent = urgent, force = force)
 
     fun setBleForeground(foreground: Boolean) = ble.setForeground(foreground)
+
+    fun setBleAutoConnect(enabled: Boolean) = ble.setAutoConnect(enabled)
 
     val bleKeyReady: StateFlow<Boolean> = ble.keyReady
     val bleKeyMac: StateFlow<String> = ble.keyMac

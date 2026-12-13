@@ -42,10 +42,7 @@ fun WatchRoot(viewModel: WatchViewModel = viewModel()) {
         prompt != null -> AuthScreen(prompt, state, viewModel)
         // 主题色选择页从设置页进入，设置页在状态下仍是打开的，所以要先判断主题色选择页。
         state.accentPickerOpen -> AccentPickerScreen(state, viewModel)
-        state.settingsOpen -> SettingsScreen(state, viewModel) { enabled ->
-            viewModel.setProximity(enabled)
-            if (enabled && !hasWatchBluetoothPermissions(context)) bluetooth.launch(bluetoothPermissions())
-        }
+        state.settingsOpen -> SettingsScreen(state, viewModel)
         else -> MainScreen(state, viewModel)
     }
 }

@@ -1,10 +1,7 @@
 package net.neet.zoom.wear.control
 
 import android.bluetooth.BluetoothManager
-import android.app.KeyguardManager
 import android.content.Context
-import android.os.SystemClock
-import androidx.core.content.ContextCompat
 import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -12,12 +9,12 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 import net.neet.zoom.core.auth.AuthRepository
 import net.neet.zoom.core.auth.SessionStore
 import net.neet.zoom.core.auth.VehicleRepository
@@ -54,48 +51,26 @@ class DefaultWatchControl @Inject constructor(
     override val automationEvents = MutableSharedFlow<AutomationEvent>(extraBufferCapacity = 8)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val manual = Mutex()
-    private var foreground = false
-    @Volatile private var lastManualLockAt = 0L
     private var doorChanged = 0L
 
     init {
+        controller.setBleAutoConnect(false)
         controller.setBleForeground(false)
         scope.launch {
             session.collect {
                 prefs.select(it?.controlProfile())
                 controller.syncBleKey()
-                updateProximityService()
             }
         }
     }
 
     override fun onForeground(foreground: Boolean) {
-        this.foreground = foreground
         controller.setBleForeground(foreground)
-        if (foreground) updateProximityService()
-    }
-
-    override fun onBluetoothPermissionsChanged() = updateProximityService()
-
-    override fun setProximity(enabled: Boolean) {
-        val profile = session.value?.controlProfile() ?: return
-        prefs.saveProximity(profile, enabled)
-        updateProximityService()
     }
 
     override fun setSentryOnLock(enabled: Boolean) {
         val profile = session.value?.controlProfile() ?: return
         prefs.saveSentryOnLock(profile, enabled)
-    }
-
-    private fun updateProximityService() {
-        val intent = ProximityService.intent(context)
-        if (!automation.value.proximity || !hasWatchBluetoothPermissions(context)) {
-            context.stopService(intent)
-        } else if (foreground) {
-            runCatching { ContextCompat.startForegroundService(context, intent) }
-                .onFailure { Diag.w("wear-proximity", "start failed ${it.javaClass.simpleName}") }
-        }
     }
 
     override fun syncKey() = controller.syncBleKey()
@@ -117,10 +92,17 @@ class DefaultWatchControl @Inject constructor(
         val profile = session.value?.controlProfile()
         return manual.withLock {
             if (profile != session.value?.controlProfile()) return@withLock Outcome.Err("控车账号或车辆已切换")
+            if (request.cmd.ble != null && !bleOnly && !bleKeyReady.value &&
+                profile != null && hasWatchBluetoothPermissions(context) && isBluetoothEnabled()
+            ) {
+                // Tile 刚打开或钥匙尚在下载时，先等这一把钥匙就绪，再决定走哪条通道。
+                withTimeoutOrNull(5_000L) { ensureKey() }.let {
+                    if (it is Outcome.Err) Diag.w("ble", "watch manual key unavailable: ${it.message}")
+                }
+            }
             val result = send(request, profile, bleOnly)
             if (result is Outcome.Ok && request.cmd in doorCommands) {
                 doorChanged++
-                if (request.cmd == ControlCmd.LockDoor) lastManualLockAt = SystemClock.elapsedRealtime()
             }
             if (result is Outcome.Err && request.isTemperatureRequest() && result.isOffPositionRejection()) {
                 recoverClimate(request, result, profile)
@@ -160,9 +142,8 @@ class DefaultWatchControl @Inject constructor(
         return send(request, profile)
     }
 
-    override suspend fun afterLock(sensitivity: Int) = afterLock(sensitivity, doorChanged)
-
-    private suspend fun afterLock(sensitivity: Int, lockSequence: Long) {
+    override suspend fun afterLock(sensitivity: Int) {
+        val lockSequence = doorChanged
         val profile = session.value?.controlProfile() ?: return
         if (!automation.value.sentryOnLock) return
         controller.awaitGatewayIdle()
@@ -177,58 +158,6 @@ class DefaultWatchControl @Inject constructor(
                 is Outcome.Ok -> automationEvents.tryEmit(AutomationEvent.Applied(request))
                 is Outcome.Err -> automationEvents.tryEmit(AutomationEvent.SentryFailed(result.message))
             }
-        }
-    }
-
-    internal suspend fun monitorProximity(current: Session): Unit = coroutineScope {
-        val profile = current.controlProfile() ?: return@coroutineScope
-        val policy = ProximityPolicy()
-        var manualLockSeen = 0L
-        fun enabled() = session.value?.controlProfile() == profile && automation.value.proximity &&
-            hasWatchBluetoothPermissions(context)
-        fun canUnlock() = context.getSystemService(KeyguardManager::class.java)?.isDeviceLocked == false
-        while (enabled()) {
-            if (!isBluetoothEnabled()) {
-                policy.observe(null)
-                delay(4_000)
-                continue
-            }
-            if (!bleKeyReady.value && ensureKey() is Outcome.Err) {
-                delay(15_000)
-                continue
-            }
-            if (!bleRkeReady.value) controller.probeBle()
-            val rssi = controller.readProximityRssi()
-            val sampledAt = SystemClock.elapsedRealtime()
-            val manualLock = lastManualLockAt
-            if (manualLock > manualLockSeen) {
-                if (sampledAt - manualLock < 30_000L) policy.manualLock()
-                manualLockSeen = manualLock
-            }
-            val cmd = policy.observe(rssi)
-            if (cmd != null && (cmd != ControlCmd.UnLockDoor || canUnlock())) {
-                val result = controller.submitProximity(cmd, current.carId, current.iovUserId) {
-                    enabled() && lastManualLockAt == manualLock &&
-                        SystemClock.elapsedRealtime() - sampledAt < 3_000L &&
-                        (cmd != ControlCmd.UnLockDoor || canUnlock())
-                }
-                if (result is Outcome.Ok) {
-                    val lockSequence = ++doorChanged
-                    policy.applied(cmd)
-                    automationEvents.tryEmit(AutomationEvent.Applied(ControlRequest(cmd)))
-                    Diag.i("wear-proximity", "${cmd.cloud} ok")
-                    if (cmd == ControlCmd.LockDoor && automation.value.sentryOnLock) {
-                        // 不阻塞后续距离采样；退出服务会同时取消这次跟进。
-                        launch {
-                            val fresh = (refreshStatus() as? Outcome.Ok)?.value
-                            if (enabled()) afterLock(fresh?.sentryLv ?: 1, lockSequence)
-                        }
-                    }
-                } else if (result is Outcome.Err) {
-                    Diag.w("wear-proximity", "${cmd.cloud} failed ${result.message}")
-                }
-            }
-            delay(if (rssi == null) 7_000 else 1_200)
         }
     }
 
@@ -250,11 +179,7 @@ class DefaultWatchControl @Inject constructor(
 
     override suspend fun logout() {
         val carId = sessions.current()?.carId.orEmpty()
-        session.value?.controlProfile()?.let { profile ->
-            prefs.saveProximity(profile, false)
-            prefs.clearPin(profile)
-        }
-        context.stopService(ProximityService.intent(context))
+        session.value?.controlProfile()?.let(prefs::clearPin)
         controller.disconnectBle()
         vehicles.disconnectMqtt()
         auth.logout()

@@ -78,6 +78,14 @@ class BleChannelPolicyTest {
     }
 
     @Test
+    fun `瞬断和握手超时可以重试 配对未完成和坏钥匙不反复握手`() {
+        assertTrue(retryableHandshakeFailure("蓝牙连接断开"))
+        assertTrue(retryableHandshakeFailure("蓝牙钥匙握手超时"))
+        assertFalse(retryableHandshakeFailure("车辆蓝牙配对未完成"))
+        assertFalse(retryableHandshakeFailure("钥匙材料解密失败，请重新下载数字钥匙"))
+    }
+
+    @Test
     fun `扫描频率限制在窗口内前4次无延迟 第5次等待至窗口滑出`() {
         val t0 = 100_000L
         assertEquals(0L, scanThrottleDelayMs(listOf(t0, t0 + 1_000L, t0 + 2_000L), nowMs = t0 + 3_000L))

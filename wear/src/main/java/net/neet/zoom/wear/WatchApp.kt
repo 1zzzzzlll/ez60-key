@@ -33,6 +33,6 @@ class WatchApp : Application() {
     }
 
     private companion object {
-        val localControlDiagnostic = Regex(""" [IWE]/(ble|BleKeyLink|ctl|wear-proximity|wear-climate) """)
+        val localControlDiagnostic = Regex(""" [IWE]/(ble|BleKeyLink|ctl|wear-climate) """)
     }
 }

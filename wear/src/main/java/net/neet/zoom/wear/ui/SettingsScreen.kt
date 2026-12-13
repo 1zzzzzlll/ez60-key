@@ -16,7 +16,7 @@ import net.neet.zoom.wear.BuildConfig
 import net.neet.zoom.wear.data.AccentChoice
 
 @Composable
-internal fun SettingsScreen(state: WatchUiState, vm: WatchViewModel, setProximity: (Boolean) -> Unit) {
+internal fun SettingsScreen(state: WatchUiState, vm: WatchViewModel) {
     val session = state.session
     val car = listOfNotNull(session?.plate, session?.displaySeries)
         .filter { it.isNotBlank() }
@@ -37,16 +37,6 @@ internal fun SettingsScreen(state: WatchUiState, vm: WatchViewModel, setProximit
                     WatchText(state.keyError, size = WatchTextSize.Small, color = watchErrorColor())
                 }
             }
-        }
-        item {
-            SwitchButton(
-                checked = state.automation.proximity,
-                onCheckedChange = setProximity,
-                modifier = Modifier.fillMaxWidth(),
-                enabled = session?.iovReady == true,
-                label = { WatchText("蓝牙自动解闭锁") },
-                secondaryLabel = { WatchText("靠近解锁，离开闭锁", size = WatchTextSize.Small) },
-            )
         }
         item {
             SwitchButton(

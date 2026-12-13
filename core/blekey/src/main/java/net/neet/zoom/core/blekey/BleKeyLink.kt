@@ -69,9 +69,6 @@ class BleKeyLink @Inject constructor(
     private var rkeGate: CompletableDeferred<Int>? = null
 
     @Volatile
-    private var rssiGate: CompletableDeferred<Int?>? = null
-
-    @Volatile
     private var lastCloseAt = 0L
 
     fun connectedTo(address: String): Boolean = verifyConnectionAlive(address)
@@ -208,20 +205,6 @@ class BleKeyLink @Inject constructor(
         return Result.failure(IllegalStateException("蓝牙控车超时"))
     }
 
-    // Gateway 持有与 RKE 共用的互斥锁，避免在 GATT 正写入时请求 RSSI。
-    suspend fun readRssi(): Int? {
-        val current = gatt ?: return null
-        if (!_ready.value) return null
-        val gate = CompletableDeferred<Int?>()
-        rssiGate = gate
-        return try {
-            if (!runCatching { current.readRemoteRssi() }.getOrDefault(false)) null
-            else withTimeoutOrNull(900L) { gate.await() }
-        } finally {
-            rssiGate = null
-        }
-    }
-
     fun close() {
         close("requested")
     }
@@ -231,7 +214,6 @@ class BleKeyLink @Inject constructor(
         val oldAttempt = activeAttempt
         activeAttempt = 0L
         _ready.value = false
-        rssiGate?.complete(null)
         session?.reset()
         if (oldGatt != null) {
             lastCloseAt = SystemClock.elapsedRealtime()
@@ -372,7 +354,6 @@ class BleKeyLink @Inject constructor(
                 BluetoothProfile.STATE_DISCONNECTED -> {
                     _ready.value = false
                     session?.reset()
-                    rssiGate?.complete(null)
                     rkeGate?.complete(RKE_DISCONNECTED)
                     authGate?.complete(
                         Result.failure(
@@ -382,12 +363,6 @@ class BleKeyLink @Inject constructor(
                     runCatching { g.close() }
                     if (this@BleKeyLink.gatt === g) this@BleKeyLink.gatt = null
                 }
-            }
-        }
-
-        override fun onReadRemoteRssi(g: BluetoothGatt, rssi: Int, status: Int) {
-            if (active(g, "rssi")) {
-                rssiGate?.complete(rssi.takeIf { status == BluetoothGatt.GATT_SUCCESS && it in -127..-1 })
             }
         }
 

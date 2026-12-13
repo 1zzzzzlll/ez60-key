@@ -222,11 +222,9 @@ class WatchViewModel @Inject constructor(
     }
 
     fun onBluetoothPermissionsChanged(granted: Boolean) {
-        control.onBluetoothPermissionsChanged()
         if (granted && foreground && _state.value.session != null) enterForeground()
     }
 
-    fun setProximity(enabled: Boolean) = control.setProximity(enabled)
     fun setSentryOnLock(enabled: Boolean) = control.setSentryOnLock(enabled)
 
     fun openSettings() {

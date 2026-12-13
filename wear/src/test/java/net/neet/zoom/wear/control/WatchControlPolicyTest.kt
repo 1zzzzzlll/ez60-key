@@ -15,29 +15,8 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class WatchControlPolicyTest {
-    @Test fun `两项自动控制默认关闭`() {
-        assertFalse(WatchAutomation().proximity)
+    @Test fun `锁车开启哨兵默认关闭`() {
         assertFalse(WatchAutomation().sentryOnLock)
-    }
-
-    @Test fun `距离变化必须连续确认 掉线和信号抖动不会锁车`() {
-        val policy = ProximityPolicy()
-        repeat(2) { assertNull(policy.observe(-60)) }
-        assertEquals(ControlCmd.UnLockDoor, policy.observe(-60))
-        policy.applied(ControlCmd.UnLockDoor)
-        repeat(5) { assertNull(policy.observe(-61)) }
-        repeat(2) { assertNull(policy.observe(-80)) }
-        repeat(5) { assertNull(policy.observe(null)) }
-        repeat(2) { assertNull(policy.observe(-80)) }
-        assertEquals(ControlCmd.LockDoor, policy.observe(-80))
-        policy.applied(ControlCmd.LockDoor)
-        repeat(5) { assertNull(policy.observe(-80)) }
-    }
-
-    @Test fun `旁边手动锁车后不会马上被自动解锁`() {
-        val policy = ProximityPolicy()
-        policy.manualLock()
-        repeat(5) { assertNull(policy.observe(-55)) }
     }
 
     @Test fun `仅确切 OFF 档错误和已知下电车况允许恢复调温`() {

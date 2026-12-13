@@ -29,8 +29,6 @@ interface WatchControl {
     val automationEvents: Flow<AutomationEvent>
 
     fun onForeground(foreground: Boolean)
-    fun onBluetoothPermissionsChanged()
-    fun setProximity(enabled: Boolean)
     fun setSentryOnLock(enabled: Boolean)
     fun syncKey()
     suspend fun ensureKey(): Outcome<String>

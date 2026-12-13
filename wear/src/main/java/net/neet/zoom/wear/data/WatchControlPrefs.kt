@@ -10,7 +10,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import net.neet.zoom.core.model.Session
 
-data class WatchAutomation(val proximity: Boolean = false, val sentryOnLock: Boolean = false)
+data class WatchAutomation(val sentryOnLock: Boolean = false)
 
 internal fun Session.controlProfile(): String? =
     if (iovReady && !preview && iovUserId.isNotBlank()) "$iovUserId:$carId" else null
@@ -33,14 +33,8 @@ class WatchControlPrefs @Inject constructor(@ApplicationContext private val cont
 
     fun select(profile: String?) {
         _automation.value = if (profile == null) WatchAutomation() else WatchAutomation(
-            proximity = prefs.getBoolean("proximity:$profile", false),
             sentryOnLock = prefs.getBoolean("sentry:$profile", false),
         )
-    }
-
-    fun saveProximity(profile: String, enabled: Boolean) {
-        prefs.edit().putBoolean("proximity:$profile", enabled).apply()
-        select(profile)
     }
 
     fun saveSentryOnLock(profile: String, enabled: Boolean) {

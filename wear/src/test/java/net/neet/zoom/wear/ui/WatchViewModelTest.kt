@@ -73,7 +73,6 @@ private class FakeControl : WatchControl {
     override val bleRkeReady = MutableStateFlow(false)
     override val automation = MutableStateFlow(WatchAutomation())
     override val automationEvents = MutableSharedFlow<AutomationEvent>()
-    var bluetoothPermissionChanges = 0
     val bleOnlySubmits = mutableListOf<ControlCmd>()
 
     var probeGate: CompletableDeferred<Unit>? = null
@@ -101,8 +100,6 @@ private class FakeControl : WatchControl {
     }
 
     override fun syncKey() = Unit
-    override fun onBluetoothPermissionsChanged() { bluetoothPermissionChanges++ }
-    override fun setProximity(enabled: Boolean) { automation.value = automation.value.copy(proximity = enabled) }
     override fun setSentryOnLock(enabled: Boolean) { automation.value = automation.value.copy(sentryOnLock = enabled) }
     override suspend fun afterLock(sensitivity: Int) = Unit
 
