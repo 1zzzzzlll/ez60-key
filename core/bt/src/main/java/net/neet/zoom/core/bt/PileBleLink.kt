@@ -227,8 +227,12 @@ class PileSession internal constructor(
             BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
         }
 
-    /** 发一条指令，等桩回 `answerType`；桩顺带上报的其它帧直接丢掉。 */
-    suspend fun request(frame: ByteArray, answerType: Int): Result<PileReply> {
+    /** 发一条指令，等桩回 `answerType`；桩顺带上报的其它帧交给 [onOther]。 */
+    suspend fun request(
+        frame: ByteArray,
+        answerType: Int,
+        onOther: (PileReply) -> Unit = {},
+    ): Result<PileReply> {
         while (link.replies.tryReceive().isSuccess) Unit
         val chunks = frame.toList().chunked(chunkSize)
         Diag.i(
@@ -255,7 +259,7 @@ class PileSession internal constructor(
             val value = reply.getOrNull()
                 ?: return Result.failure(IllegalStateException("蓝牙连接已断开"))
             if (value.type == answerType) return Result.success(value)
-            Diag.w(TAG, "skip reply type=${"%04X".format(value.type)}")
+            onOther(value)
         }
     }
 

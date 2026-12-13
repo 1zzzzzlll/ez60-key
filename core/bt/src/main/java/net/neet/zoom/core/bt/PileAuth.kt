@@ -250,17 +250,25 @@ class PileAuth @Inject constructor(
         var message = "操作被中断"
         try {
             message = withPile(s.boundAddress, allowPair = !auto) { session ->
-                session.request(PileFrame.connectorState(), PileFrame.CONNECTOR_STATE).fold(
-                    { reply ->
-                        val connector = PileFrame.connectorState(reply)
+                session.request(PileFrame.connectorState(), PileFrame.CONNECTOR_STATE, ::applyPushedState).fold(
+                    { query ->
+                        val connector = PileFrame.connectorState(query)
                         _state.update { it.copy(connector = connector) }
                         when (connector) {
                             ConnectorState.READY ->
                                 session.request(
                                     PileFrame.start(System.currentTimeMillis() / 1000, s.phone),
                                     PileFrame.START_RESULT,
+                                    ::applyPushedState,
                                 ).fold(
-                                    { if (PileFrame.startAccepted(it)) STARTED else "充电桩拒绝了启动请求" },
+                                    { reply ->
+                                        if (PileFrame.startAccepted(reply)) {
+                                            _state.update { it.copy(connector = ConnectorState.CHARGING) }
+                                            STARTED
+                                        } else {
+                                            "充电桩拒绝了启动请求"
+                                        }
+                                    },
                                     { it.message ?: "充电桩没有响应" },
                                 )
                             ConnectorState.CHARGING -> "充电桩已经在充电"
@@ -285,13 +293,13 @@ class PileAuth @Inject constructor(
         var message = "操作被中断"
         try {
             message = withPile(s.boundAddress, allowPair = false) { session ->
-                session.request(PileFrame.currentOrder(), PileFrame.ORDER).fold(
+                session.request(PileFrame.currentOrder(), PileFrame.ORDER, ::applyPushedState).fold(
                     { reply ->
                         val order = PileFrame.orderId(reply)
                         if (order.isBlank()) {
                             "充电桩没有进行中的充电"
                         } else {
-                            session.request(PileFrame.stop(order), PileFrame.STOP_RESULT).fold(
+                            session.request(PileFrame.stop(order), PileFrame.STOP_RESULT, ::applyPushedState).fold(
                                 { if (PileFrame.stopAccepted(it)) STOPPED else "充电桩拒绝了停止请求" },
                                 { it.message ?: "充电桩没有响应" },
                             )
@@ -368,6 +376,13 @@ class PileAuth @Inject constructor(
 
     private fun setStatus(message: String) {
         _state.update { it.copy(status = message) }
+    }
+
+    /** 桩在同一次会话里主动上报的枪状态，直接反映到界面，不用等下一次查询。 */
+    private fun applyPushedState(reply: PileReply) {
+        if (reply.type == PileFrame.CONNECTOR_STATE) {
+            _state.update { it.copy(connector = PileFrame.connectorState(reply)) }
+        }
     }
 
     private fun adapter(): BluetoothAdapter? {
