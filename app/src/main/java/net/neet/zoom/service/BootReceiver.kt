@@ -28,10 +28,14 @@ class BootReceiver : BroadcastReceiver() {
 
     override fun onReceive(context: Context, intent: Intent) {
         when (intent.action) {
-            Intent.ACTION_BOOT_COMPLETED, Intent.ACTION_MY_PACKAGE_REPLACED -> Unit
+            Intent.ACTION_BOOT_COMPLETED, Intent.ACTION_MY_PACKAGE_REPLACED,
+            KeepAlive.ACTION -> Unit
             else -> return
         }
-        if ((!autoKey.enabled.value && !wash.enabled.value) || auth.session.value == null) return
+        if ((!autoKey.enabled.value && !wash.enabled.value) || auth.session.value == null) {
+            KeepAlive.stop(context)
+            return
+        }
         runCatching {
             ContextCompat.startForegroundService(context, DigitalKeyService.intent(context))
         }.onFailure {
@@ -41,6 +45,8 @@ class BootReceiver : BroadcastReceiver() {
                 "boot start service fail: ${it.javaClass.simpleName}",
             )
         }
+        // 拉起失败也继续心跳，等系统放行时再试。
+        KeepAlive.heartbeat(context)
         // 定时唤醒不跨重启：洗车模式开着就把下一轮排上，顺便立刻查一次。
         if (wash.enabled.value) engine.onWashTick()
     }

@@ -22,18 +22,14 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -360,30 +356,36 @@ class AndroidBleKeyGateway @Inject constructor(
     }
 
     override fun setPresenceWatch(on: Boolean, fast: Boolean) {
-        if (fast != _watchFast.value) {
+        val modeChanged = fast != _watchFast.value
+        if (modeChanged) {
             Diag.i("ble", "watch fast=$fast")
             _watchFast.value = fast
         }
-        if (on == presenceWatch) return
+        // 搜索方式变了就重新拉起：新方式立刻生效，不用等手头这次搜索结束。
+        if (on == presenceWatch && !(on && modeChanged)) return
+        val wasOn = presenceWatch
         presenceWatch = on
         if (on) {
-            if (watchJob?.isActive != true) {
-                Diag.i("ble", "presence watch on")
-                watchJob = scope.launch {
-                    try {
-                        watchLoop()
-                    } catch (e: kotlinx.coroutines.CancellationException) {
-                        throw e
-                    } catch (t: Throwable) {
-                        // 循环异常退出会让靠近检测静默失效，至少留一条日志；下次探测会重新拉起。
-                        Diag.w("ble", "watch loop died ${t.javaClass.simpleName}:${t.message}")
-                    }
-                }
-            }
+            startWatch()
+            if (!wasOn) Diag.i("ble", "presence watch on")
         } else {
             Diag.i("ble", "presence watch off")
             watchJob?.cancel()
             watchJob = null
+        }
+    }
+
+    private fun startWatch() {
+        watchJob?.cancel()
+        watchJob = scope.launch {
+            try {
+                watchLoop()
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                // 循环异常退出会让靠近检测静默失效，至少留一条日志；下次探测会重新拉起。
+                Diag.w("ble", "watch loop died ${t.javaClass.simpleName}:${t.message}")
+            }
         }
     }
 
@@ -411,16 +413,9 @@ class AndroidBleKeyGateway @Inject constructor(
                 continue
             }
             // 省电搜索只在很小一部分时间里监听，站在车边也要等好几秒才发现；
-            // 走动或亮屏时换成快速搜索。搜索方式一变就按新的方式重新开始。
+            // 走动或亮屏时换成快速搜索。系统会挂起超长时间的搜索，所以隔一会儿重新开始一次。
             val fast = _watchFast.value
-            val rssi = coroutineScope {
-                val hit = async { awaitCarAdvertising(mac, fast) }
-                val flipped = async { _watchFast.first { it != fast } }
-                select {
-                    hit.onAwait { it }
-                    flipped.onAwait { null }
-                }
-            }
+            val rssi = withTimeoutOrNull(WATCH_SCAN_REFRESH_MS) { awaitCarAdvertising(mac, fast) }
             if (rssi == null) {
                 delay(1_000L)
                 continue
@@ -980,6 +975,8 @@ class AndroidBleKeyGateway @Inject constructor(
         const val HANDSHAKE_RETRY_MS = 1_000L
         /** 常驻监视低于这个 RSSI 就不去建链，省电也省失败重试。 */
         const val WATCH_MIN_HANDSHAKE_RSSI = -85
+        /** 常驻搜索隔这么久重新登记一次：系统会挂起超长时间的搜索，重新登记能恢复。 */
+        const val WATCH_SCAN_REFRESH_MS = 20_000L
         const val PROBE_DEBOUNCE_MS = 1_500L
         const val RECONNECT_SETTLE_MS = 650L
         const val REJECT_RESEND_MS = 500L

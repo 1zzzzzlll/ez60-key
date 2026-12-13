@@ -87,6 +87,11 @@ class PileBleLink(private val context: Context) {
             )
             return Result.failure(IllegalStateException("未找到充电桩的读写特征"))
         }
+        Diag.i(
+            TAG,
+            "service=${service.uuid.short()} chars=" +
+                characteristics.joinToString(",") { "${it.uuid.short()}[p=${it.properties}]" },
+        )
         gatt.setCharacteristicNotification(notify, true)
         val cccd = notify.getDescriptor(CCCD_UUID)
             ?: return Result.failure(IllegalStateException("充电桩不支持蓝牙通知"))
@@ -154,6 +159,7 @@ class PileBleLink(private val context: Context) {
         }
 
         override fun onDescriptorWrite(g: BluetoothGatt, descriptor: BluetoothGattDescriptor, status: Int) {
+            Diag.i(TAG, "descriptor ${descriptor.uuid.short()} status=$status")
             notifyOn.complete(status)
         }
 
@@ -170,18 +176,22 @@ class PileBleLink(private val context: Context) {
             characteristic: BluetoothGattCharacteristic,
             value: ByteArray,
         ) {
-            consume(value)
+            consume(characteristic, value)
         }
 
         @Deprecated("API 33 前的回调")
         override fun onCharacteristicChanged(g: BluetoothGatt, characteristic: BluetoothGattCharacteristic) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) return
             @Suppress("DEPRECATION")
-            characteristic.value?.let(::consume)
+            characteristic.value?.let { consume(characteristic, it) }
         }
 
-        private fun consume(value: ByteArray) {
-            buffer.feed(value).forEach { replies.trySend(it) }
+        private fun consume(characteristic: BluetoothGattCharacteristic, value: ByteArray) {
+            Diag.i(TAG, "rx ${characteristic.uuid.short()} ${value.hex()}")
+            buffer.feed(value).forEach {
+                Diag.i(TAG, "reply type=${"%04X".format(it.type)} payload=${it.payload.hex()}")
+                replies.trySend(it)
+            }
         }
     }
 
@@ -221,9 +231,15 @@ class PileSession internal constructor(
     suspend fun request(frame: ByteArray, answerType: Int): Result<PileReply> {
         while (link.replies.tryReceive().isSuccess) Unit
         val chunks = frame.toList().chunked(chunkSize)
+        Diag.i(
+            TAG,
+            "tx len=${frame.size} expect=${"%04X".format(answerType)} " +
+                "write=$writeType chunk=$chunkSize chunks=${chunks.size}",
+        )
         chunks.forEachIndexed { index, chunk ->
             val status = writeChunk(chunk.toByteArray())
             if (status != BluetoothGatt.GATT_SUCCESS) {
+                Diag.w(TAG, "tx failed status=$status size=${chunk.size}")
                 return Result.failure(IllegalStateException("向充电桩发送指令失败"))
             }
             if (index < chunks.lastIndex) delay(CHUNK_GAP_MS)
@@ -232,10 +248,14 @@ class PileSession internal constructor(
         while (true) {
             val wait = (deadline - SystemClock.elapsedRealtime()).coerceAtLeast(1)
             val reply = withTimeoutOrNull(wait) { link.replies.receiveCatching() }
-                ?: return Result.failure(IllegalStateException("充电桩没有响应"))
+                ?: run {
+                    Diag.w(TAG, "reply timeout expect=${"%04X".format(answerType)}")
+                    return Result.failure(IllegalStateException("充电桩没有响应"))
+                }
             val value = reply.getOrNull()
                 ?: return Result.failure(IllegalStateException("蓝牙连接已断开"))
             if (value.type == answerType) return Result.success(value)
+            Diag.w(TAG, "skip reply type=${"%04X".format(value.type)}")
         }
     }
 
@@ -265,9 +285,14 @@ class PileSession internal constructor(
     }
 
     private companion object {
+        const val TAG = "pile"
         const val REPLY_TIMEOUT_MS = 8_000L
         const val WRITE_TIMEOUT_MS = 5_000L
         const val CHUNK_GAP_MS = 40L
         const val ATT_HEADER_SIZE = 3
     }
 }
+
+private fun UUID.short(): String = toString().substring(4, 8)
+
+private fun ByteArray.hex(): String = joinToString("") { "%02X".format(it) }

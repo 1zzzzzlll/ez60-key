@@ -24,6 +24,7 @@ import kotlinx.coroutines.launch
 import net.neet.zoom.MainActivity
 import net.neet.zoom.R
 import net.neet.zoom.core.blekey.BleLinkState
+import net.neet.zoom.core.common.Diag
 import net.neet.zoom.core.control.VehicleController
 import net.neet.zoom.data.AutoKeyStore
 import net.neet.zoom.data.WashModeStore
@@ -55,6 +56,7 @@ class DigitalKeyService : Service() {
         ensureChannel()
         startForegroundCompat(notification(statusText(controller.bleState.value, wash.enabled.value, engine.carLocked.value)))
         engine.poke()
+        KeepAlive.heartbeat(this)
         scope.launch {
             combine(controller.bleState, engine.carLocked, wash.enabled) { state, locked, washOn ->
                 statusText(state, washOn, locked)
@@ -74,13 +76,22 @@ class DigitalKeyService : Service() {
         }
         startForegroundCompat(notification(statusText(controller.bleState.value, wash.enabled.value, engine.carLocked.value)))
         engine.poke()
+        KeepAlive.heartbeat(this)
         return START_STICKY
     }
 
     override fun onDestroy() {
         alive = false
+        // 功能都关了就别再定时唤醒。
+        KeepAlive.stop(this)
         scope.cancel()
         super.onDestroy()
+    }
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        // 有的系统划掉任务会回调这里，尽快拉起；ColorOS 的上滑划掉不回调，靠心跳闹钟兜底。
+        KeepAlive.restartSoon(this)
+        super.onTaskRemoved(rootIntent)
     }
 
     override fun onBind(intent: Intent?): IBinder? = null

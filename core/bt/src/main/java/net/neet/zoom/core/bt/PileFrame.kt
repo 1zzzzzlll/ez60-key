@@ -136,19 +136,20 @@ class PileRxBuffer {
         val replies = mutableListOf<PileReply>()
         var start = 0
         while (size - start >= 10) {
-            val length = 10 + (data[start + 4].toInt() and 0xFF) + 2
-            val framed = data[start] == 0x68.toByte() &&
-                data[start + 1] == 0x05.toByte() &&
-                data[start + 2] == 0.toByte() &&
-                data[start + 3] == 0xC0.toByte()
-            if (framed && size - start < length) break
-            if (framed && crcMatches(start, length)) {
-                val type = ((data[start + 8].toInt() and 0xFF) shl 8) or (data[start + 9].toInt() and 0xFF)
-                replies += PileReply(type, data.copyOfRange(start + 10, start + length - 2))
-                start += length
-            } else {
+            if (data[start] != 0x68.toByte()) {
                 start++
+                continue
             }
+            val length = 10 + (data[start + 4].toInt() and 0xFF) + 2
+            if (size - start < length) break
+            // 均悦充自己的解析也只认帧头、长度和校验，第 2~4 字节不参与判断。
+            if (!crcMatches(start, length)) {
+                start++
+                continue
+            }
+            val type = ((data[start + 8].toInt() and 0xFF) shl 8) or (data[start + 9].toInt() and 0xFF)
+            replies += PileReply(type, data.copyOfRange(start + 10, start + length - 2))
+            start += length
         }
         if (start > 0) {
             data.copyInto(data, 0, start, size)
