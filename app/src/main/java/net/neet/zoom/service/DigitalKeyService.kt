@@ -19,6 +19,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import net.neet.zoom.MainActivity
 import net.neet.zoom.R
@@ -50,9 +51,13 @@ class DigitalKeyService : Service() {
         startForegroundCompat(notification(statusText(controller.bleState.value)))
         engine.poke()
         scope.launch {
-            controller.bleState.collect { state ->
-                updateNotification(statusText(state))
-            }
+            combine(controller.bleState, engine.carLocked) { state, locked ->
+                statusText(state) + when (locked) {
+                    null -> ""
+                    true -> " · 车辆已闭锁"
+                    false -> " · 车辆未锁"
+                }
+            }.collect { updateNotification(it) }
         }
     }
 

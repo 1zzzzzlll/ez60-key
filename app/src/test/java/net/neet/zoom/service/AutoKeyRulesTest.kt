@@ -73,6 +73,32 @@ class AutoKeyRulesTest {
     }
 
     @Test
+    fun `信号越过近车阈值即进入近车 连续三次低于走远阈值才进入走远`() {
+        val rules = AutoKeyRules()
+        assertEquals(Proximity.UNKNOWN, rules.observeRssi(-90))
+        assertEquals(Proximity.NEAR, rules.observeRssi(-69))
+        assertEquals(Proximity.NEAR, rules.observeRssi(-84))
+        assertEquals(Proximity.NEAR, rules.observeRssi(-90))
+        assertEquals(Proximity.NEAR, rules.observeRssi(-91))
+        assertEquals(Proximity.FAR, rules.observeRssi(-92))
+    }
+
+    @Test
+    fun `走远途中信号回升或无读数不判走远`() {
+        val rules = AutoKeyRules()
+        rules.observeRssi(-60)
+        rules.observeRssi(-90)
+        rules.observeRssi(-91)
+        assertEquals(Proximity.NEAR, rules.observeRssi(-80))
+        rules.observeRssi(-90)
+        rules.observeRssi(-91)
+        assertEquals(Proximity.UNKNOWN, rules.observeRssi(null))
+        rules.observeRssi(-90)
+        rules.observeRssi(-91)
+        assertEquals(Proximity.FAR, rules.observeRssi(-92))
+    }
+
+    @Test
     fun `走远锁车 车况未知按未锁下发 已锁和车门未关跳过`() {
         val rules = AutoKeyRules()
         assertEquals(AutoKeyAction.Lock, rules.walkAwayAction(null))

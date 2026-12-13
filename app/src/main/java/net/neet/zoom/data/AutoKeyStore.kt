@@ -26,7 +26,27 @@ class AutoKeyStore @Inject constructor(
         _enabled.value = prefs.getBoolean(KEY_ENABLED, false)
     }
 
+    /** 记住最近一次车辆位置（车况快照带 GCJ-02 坐标）；位置门控用它决定何时开蓝牙扫描。 */
+    fun saveCarLocation(lat: Double, lng: Double) {
+        prefs.edit()
+            .putString(KEY_CAR_LAT, lat.toString())
+            .putString(KEY_CAR_LNG, lng.toString())
+            .putLong(KEY_CAR_AT, System.currentTimeMillis())
+            .apply()
+    }
+
+    /** 车辆位置未知（从没拿到过定位）时为 null。 */
+    fun carLocation(): Pair<Double, Double>? {
+        val lat = prefs.getString(KEY_CAR_LAT, null)?.toDoubleOrNull() ?: return null
+        val lng = prefs.getString(KEY_CAR_LNG, null)?.toDoubleOrNull() ?: return null
+        if (lat == 0.0 && lng == 0.0) return null
+        return lat to lng
+    }
+
     private companion object {
         const val KEY_ENABLED = "enabled"
+        const val KEY_CAR_LAT = "car_lat"
+        const val KEY_CAR_LNG = "car_lng"
+        const val KEY_CAR_AT = "car_at"
     }
 }

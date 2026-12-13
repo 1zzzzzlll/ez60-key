@@ -215,6 +215,9 @@ fun ZoomRoot(
             val notifyLauncher = rememberLauncherForActivityResult(
                 ActivityResultContracts.RequestPermission(),
             ) { }
+            val bgLocationLauncher = rememberLauncherForActivityResult(
+                ActivityResultContracts.RequestPermission(),
+            ) { }
             LaunchedEffect(loggedIn) {
                 if (!loggedIn) {
                     appVm.stopDigitalKey()
@@ -456,7 +459,21 @@ fun ZoomRoot(
                                 },
                                 onSetAutoKey = { on ->
                                     if (on && !bleReady()) blePermissionLauncher.launch(blePermissions)
+                                    if (on && bleReady() &&
+                                        Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+                                        ContextCompat.checkSelfPermission(
+                                            context,
+                                            Manifest.permission.ACCESS_BACKGROUND_LOCATION,
+                                        ) != PackageManager.PERMISSION_GRANTED
+                                    ) {
+                                        bgLocationLauncher.launch(Manifest.permission.ACCESS_BACKGROUND_LOCATION)
+                                    }
                                     appVm.setAutoKeyEnabled(on)
+                                },
+                                onRequestBackgroundLocation = {
+                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                                        bgLocationLauncher.launch(Manifest.permission.ACCESS_BACKGROUND_LOCATION)
+                                    }
                                 },
                                 onLogout = { appVm.logout(); nav.logout() },
                                 diagHint = diagHint,

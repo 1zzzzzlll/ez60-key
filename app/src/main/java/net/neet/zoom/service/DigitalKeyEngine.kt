@@ -15,7 +15,11 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import net.neet.zoom.core.auth.AuthRepository
@@ -47,6 +51,7 @@ class DigitalKeyEngine @Inject constructor(
     private val vehicleRepo: VehicleRepository,
     private val autoKey: AutoKeyStore,
     private val appearance: AppearanceStore,
+    private val locationGate: LocationGate,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val wake = Channel<Unit>(Channel.CONFLATED)
@@ -54,11 +59,26 @@ class DigitalKeyEngine @Inject constructor(
     private val rssiWindow = ArrayDeque<Int>()
 
     @Volatile
+    private var unlockJob: Job? = null
+
+    @Volatile
+    private var walkAwayJob: Job? = null
+
+    @Volatile
     private var uiForeground = false
 
     init {
         scope.launch { probeLoop() }
         scope.launch { autoWatch() }
+        scope.launch {
+            // 蓝牙常驻扫描只在「开关开着 且 离车不远 且 已登录」时运行；定位不可用时 LocationGate 回退为近车。
+            combine(
+                autoKey.enabled,
+                locationGate.nearCar,
+                auth.session,
+            ) { on, near, session -> on && near && session != null }
+                .collect { controller.setBlePresenceWatch(it) }
+        }
         scope.launch {
             controller.bleRssi.collect { rssi ->
                 synchronized(rssiWindow) {
@@ -69,7 +89,42 @@ class DigitalKeyEngine @Inject constructor(
                         while (rssiWindow.size > RSSI_SAMPLES) rssiWindow.removeFirst()
                     }
                 }
+                onProximity(rules.observeRssi(rssi), rssi)
             }
+        }
+    }
+
+    /** 最近一次得知的锁车状态；null 表示还没拿到过车况。通知栏用它显示车辆是否锁好。 */
+    private val _carLocked = MutableStateFlow<Boolean?>(null)
+    val carLocked: StateFlow<Boolean?> = _carLocked.asStateFlow()
+
+    fun reportSnapshot(snapshot: VehicleSnapshot) {
+        _carLocked.value = snapshot.doorsLocked
+    }
+
+    private var seenProximity = Proximity.UNKNOWN
+
+    /**
+     * 蓝牙连接要到人走出很远才断，所以远近在连着时就按信号判断：
+     * 进入近车尝试解锁，连续偏弱判定走远去锁车。
+     */
+    private fun onProximity(prox: Proximity, rssi: Int?) {
+        if (prox == seenProximity) return
+        Diag.i(TAG, "proximity $seenProximity->$prox rssi=$rssi")
+        seenProximity = prox
+        if (controller.bleState.value != BleLinkState.Connected || !autoKey.enabled.value) return
+        when (prox) {
+            Proximity.NEAR -> {
+                walkAwayJob?.cancel()
+                unlockJob?.cancel()
+                unlockJob = scope.launch { attemptUnlock() }
+            }
+            // 判定走远时连接还在，人可能只是停在稍远处，留几秒看信号会不会回来。
+            Proximity.FAR -> {
+                walkAwayJob?.cancel()
+                walkAwayJob = scope.launch { walkAwayThenLock(FAR_GRACE_MS) }
+            }
+            Proximity.UNKNOWN -> Unit
         }
     }
 
@@ -81,6 +136,7 @@ class DigitalKeyEngine @Inject constructor(
     fun setUiForeground(on: Boolean) {
         uiForeground = on
         controller.setBleForeground(on)
+        if (on) locationGate.poke()
     }
 
     private suspend fun probeLoop() {
@@ -88,15 +144,14 @@ class DigitalKeyEngine @Inject constructor(
         while (true) {
             val carId = auth.session.value?.carId.orEmpty()
             if (carId.isBlank()) {
-                controller.setBlePresenceWatch(false)
+                locationGate.setActive(false)
                 withTimeoutOrNull(1_000L) { wake.receive() }
                 continue
             }
             val force = forceNext
             forceNext = false
-            val watch = autoKey.enabled.value
-            // 无感开启时把「发现车辆」交给常驻扫描：定时器在 CPU 休眠时不会跑。
-            controller.setBlePresenceWatch(watch)
+            val watch = autoKey.enabled.value && locationGate.nearCar.value
+            locationGate.setActive(autoKey.enabled.value)
             val connected = controller.bleState.value == BleLinkState.Connected
             when (controller.downloadBleKey()) {
                 is Outcome.Ok -> {
@@ -121,8 +176,6 @@ class DigitalKeyEngine @Inject constructor(
     private suspend fun autoWatch() {
         coroutineScope {
             var prev = controller.bleState.value
-            var unlockJob: Job? = null
-            var walkAwayJob: Job? = null
             controller.bleState.collect { state ->
                 val wasConnected = prev == BleLinkState.Connected
                 val auto = autoKey.enabled.value
@@ -162,6 +215,7 @@ class DigitalKeyEngine @Inject constructor(
                     val r = controller.sendBleRke(ControlCmd.UnLockDoor)
                     if (r.isSuccess) {
                         rules.decidedUnlock()
+                        _carLocked.value = false
                         Diag.i(TAG, "auto unlock ok rssi=${samples.lastOrNull()}")
                         toast("已自动解锁")
                     } else {
@@ -177,21 +231,22 @@ class DigitalKeyEngine @Inject constructor(
         }
     }
 
-    private suspend fun walkAwayThenLock() {
-        // 走远判定等 10 秒 + 拉车况，期间 CPU 不能睡，否则计时和下发会被拖到下一次唤醒。
+    private suspend fun walkAwayThenLock(graceMs: Long = WALK_AWAY_MS) {
+        // 走远判定等几秒 + 拉车况，期间 CPU 不能睡，否则计时和下发会被拖到下一次唤醒。
         val cpu = acquireCpu(WALK_AWAY_WAKELOCK_MS)
         try {
-            delay(WALK_AWAY_MS)
+            delay(graceMs)
             // 计时期间用户关了开关就什么都不做。
             if (!autoKey.enabled.value) return
-            // 期间又连上（或扫描到车）就当作没走远。
-            if (controller.bleState.value.nearCar) return
+            // 期间又连上（或扫描到车）、或信号回到近车，就当作没走远。
+            if (controller.bleState.value.nearCar && rules.proximity != Proximity.FAR) return
             val snapshot = pullSnapshot(LOCK_PULL_TIMEOUT_MS)
             when (rules.walkAwayAction(snapshot)) {
                 AutoKeyAction.Lock -> {
                     when (val r = controller.submit(ControlRequest(ControlCmd.LockDoor))) {
                         is Outcome.Ok -> {
                             Diag.i(TAG, "auto lock ok")
+                            _carLocked.value = true
                             toast("车辆已自动落锁")
                             followUpSentry()
                         }
@@ -223,6 +278,12 @@ class DigitalKeyEngine @Inject constructor(
         val r = withTimeoutOrNull(timeoutMs) { vehicleRepo.refresh() } ?: return null
         return if (r is Outcome.Ok) {
             controller.markBleOnline()
+            reportSnapshot(r.value)
+            if (r.value.hasFix) {
+                // 停车点会随车况更新；位置门控用它判断手机离车多远。
+                autoKey.saveCarLocation(r.value.lat, r.value.lng)
+                locationGate.poke()
+            }
             r.value
         } else {
             null
@@ -267,6 +328,7 @@ class DigitalKeyEngine @Inject constructor(
         const val WATCH_IDLE_MS = 15_000L
         const val BG_GAP_MS = 25_000L
         const val WALK_AWAY_MS = 10_000L
+        const val FAR_GRACE_MS = 3_000L
         const val RSSI_WAIT_MS = 2_500L
         const val UNLOCK_PULL_TIMEOUT_MS = 5_000L
         const val LOCK_PULL_TIMEOUT_MS = 6_000L

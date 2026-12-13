@@ -308,6 +308,14 @@ class AppViewModel @Inject constructor(
             autoKey.enabled.collectLatest { on -> _state.update { it.copy(autoKeyEnabled = on) } }
         }
         viewModelScope.launch {
+            // 车况里的停车位置落盘，位置门控靠它判断手机离车多远。
+            _state.map { it.vehicle }.distinctUntilChanged().collect { vehicle ->
+                if (vehicle.hasFix) autoKey.saveCarLocation(vehicle.lat, vehicle.lng)
+                // 界面轮询拿到的是最新锁车状态，常驻通知跟着更新。
+                engine.reportSnapshot(vehicle)
+            }
+        }
+        viewModelScope.launch {
             pileAuth.state.collectLatest { pile -> _state.update { it.copy(pile = pile) } }
         }
         viewModelScope.launch {

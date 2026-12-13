@@ -91,6 +91,7 @@ fun SettingsScreen(
     onSwitchVehicle: (MemberVehicle, () -> Unit) -> Unit = { _, _ -> },
     onRetryKey: () -> Unit,
     onSetAutoKey: (Boolean) -> Unit = {},
+    onRequestBackgroundLocation: () -> Unit = {},
     onLogout: () -> Unit,
     diagHint: String = "还没有记录",
     onShareDiag: () -> Unit = {},
@@ -320,6 +321,7 @@ fun SettingsScreen(
             autoEnabled = autoKeyEnabled,
             onToggleAuto = onSetAutoKey,
             onRetryKey = onRetryKey,
+            onRequestBackgroundLocation = onRequestBackgroundLocation,
             onDismiss = { keySheet = false },
         )
     }

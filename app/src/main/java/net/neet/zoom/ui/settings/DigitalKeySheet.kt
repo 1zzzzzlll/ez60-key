@@ -1,7 +1,10 @@
 package net.neet.zoom.ui.settings
 
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.os.PowerManager
 import android.provider.Settings
 import androidx.compose.foundation.layout.Arrangement
@@ -18,6 +21,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import net.neet.zoom.core.blekey.BleLinkState
 import net.neet.zoom.core.designsystem.component.ZoomBottomSheet
 import net.neet.zoom.core.designsystem.component.ZoomButton
@@ -35,10 +39,18 @@ fun DigitalKeySheet(
     autoEnabled: Boolean,
     onToggleAuto: (Boolean) -> Unit,
     onRetryKey: () -> Unit,
+    onRequestBackgroundLocation: () -> Unit = {},
     onDismiss: () -> Unit,
 ) {
     val c = ZoomTheme.colors
     val context = LocalContext.current
+    val bgLocationGranted = remember {
+        Build.VERSION.SDK_INT < Build.VERSION_CODES.Q ||
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.ACCESS_BACKGROUND_LOCATION,
+            ) == PackageManager.PERMISSION_GRANTED
+    }
     val ignoringBattery = remember {
         (context.getSystemService(PowerManager::class.java))
             ?.isIgnoringBatteryOptimizations(context.packageName) == true
@@ -76,6 +88,25 @@ fun DigitalKeySheet(
             },
             style = ZoomType.caption.copy(color = if (offlineLeft <= 0) c.attn else c.text3),
         )
+
+        Spacer(Modifier.height(8.dp))
+        BasicText(
+            if (bgLocationGranted) {
+                "按车辆位置启停蓝牙扫描 · 约 500 米内自动开启"
+            } else {
+                "未授权后台定位 · 蓝牙扫描将常驻运行，耗电较高"
+            },
+            style = ZoomType.caption.copy(color = c.text3),
+        )
+        if (!bgLocationGranted) {
+            Spacer(Modifier.height(10.dp))
+            ZoomButton(
+                text = "授权后台定位（省电）",
+                onClick = onRequestBackgroundLocation,
+                modifier = Modifier.fillMaxWidth(),
+                style = ZoomButtonStyle.Secondary,
+            )
+        }
 
         Spacer(Modifier.height(14.dp))
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {

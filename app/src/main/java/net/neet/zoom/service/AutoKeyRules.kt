@@ -11,11 +11,14 @@ sealed interface AutoKeyAction {
     data object SkipDoorOpen : AutoKeyAction
 }
 
+/** 手机相对车辆的远近，由已连接链路的 RSSI 推出。 */
+enum class Proximity { UNKNOWN, NEAR, FAR }
+
 /**
  * 无感开闭锁的纯判定逻辑：不碰 Android、不看时钟，方便单测。
  * 调用方负责「进入 Connected 边沿」「走远 10 秒」等时序。
  */
-class AutoKeyRules(private val unlockRssi: Int = -70) {
+class AutoKeyRules(private val unlockRssi: Int = -70, private val walkAwayRssi: Int = -86) {
 
     /**
      * 靠近解锁待命。解锁成功后置 false，走远处理完恢复。
@@ -23,6 +26,31 @@ class AutoKeyRules(private val unlockRssi: Int = -70) {
      */
     var armedUnlock: Boolean = true
         private set
+
+    var proximity: Proximity = Proximity.UNKNOWN
+        private set
+
+    private var farStreak = 0
+
+    /**
+     * 喂入一次链路 RSSI 并更新远近。蓝牙连接要到信号很弱时才断，只靠断链判断「离开」
+     * 会等到人走出很远；这里在连着时就按信号强弱判断。
+     */
+    fun observeRssi(rssi: Int?): Proximity {
+        if (rssi == null) {
+            farStreak = 0
+            proximity = Proximity.UNKNOWN
+        } else if (rssi >= unlockRssi) {
+            farStreak = 0
+            proximity = Proximity.NEAR
+        } else if (rssi < walkAwayRssi) {
+            farStreak++
+            if (farStreak >= FAR_SAMPLES) proximity = Proximity.FAR
+        } else {
+            farStreak = 0
+        }
+        return proximity
+    }
 
     fun approachAction(
         rssis: List<Int>,
@@ -53,5 +81,10 @@ class AutoKeyRules(private val unlockRssi: Int = -70) {
 
     fun decidedWalkAway() {
         armedUnlock = true
+    }
+
+    private companion object {
+        /** 每 3 秒一个读数，连续三次偏弱才算走远，避免一次抖动就锁车。 */
+        const val FAR_SAMPLES = 3
     }
 }
