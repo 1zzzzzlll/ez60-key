@@ -1,6 +1,7 @@
 package net.neet.zoom.ui
 
 import android.content.Context
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.compose.ui.graphics.toArgb
@@ -9,7 +10,6 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -20,7 +20,6 @@ import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withTimeoutOrNull
 import net.neet.zoom.BuildConfig
 import net.neet.zoom.core.auth.AuthRepository
 import net.neet.zoom.core.auth.MemberDayRepository
@@ -28,6 +27,7 @@ import net.neet.zoom.core.auth.PointsRepository
 import net.neet.zoom.core.auth.SignInRepository
 import net.neet.zoom.core.auth.VehicleRepository
 import net.neet.zoom.core.blekey.BleLinkState
+import net.neet.zoom.core.bt.ConnectorState
 import net.neet.zoom.core.bt.PileAuth
 import net.neet.zoom.core.bt.PileState
 import net.neet.zoom.core.common.Diag
@@ -73,11 +73,16 @@ import net.neet.zoom.data.AlertStore
 import net.neet.zoom.data.AppShortcuts
 import net.neet.zoom.data.AppUpdater
 import net.neet.zoom.data.AppearanceStore
+import net.neet.zoom.data.AutoKeyStore
 import net.neet.zoom.data.InstallResult
 import net.neet.zoom.data.MemberDayNotifier
 import net.neet.zoom.data.SceneStore
 import net.neet.zoom.data.SettingsMirror
 import net.neet.zoom.data.TripStore
+import net.neet.zoom.data.WashModeStore
+import net.neet.zoom.service.DigitalKeyEngine
+import net.neet.zoom.service.DigitalKeyService
+import net.neet.zoom.service.KeepAlive
 import net.neet.zoom.ui.manual.ManualWebHolder
 import net.neet.zoom.widget.WidgetSnapshot
 import net.neet.zoom.widget.pushWidgetSnapshot
@@ -100,6 +105,12 @@ data class AppUiState(
     val bleOfflineLeft: Int = 0,
     /** 蓝牙通道可用。为真时高风险指令的长按降级成单击，见 `ControlCmd.confirmVia`。 */
     val bleRke: Boolean = false,
+    /** 数字钥匙实时信号强度（dBm）；未连接为 null。 */
+    val bleRssi: Int? = null,
+    /** 无感开闭锁总开关。 */
+    val autoKeyEnabled: Boolean = false,
+    /** 洗车/维修模式：开启期间车辆保持解锁。 */
+    val washMode: Boolean = false,
     val pile: PileState = PileState(),
     val hud: HudState = HudState(),
     val toasts: List<ToastItem> = emptyList(),
@@ -162,6 +173,9 @@ class AppViewModel @Inject constructor(
     private val watchSync: WatchSessionSync,
     // 只为了让它在启动时被构造：卸载重装后会自动把用户设置补回来。
     @Suppress("unused") private val settingsMirror: SettingsMirror,
+    private val autoKey: AutoKeyStore,
+    private val wash: WashModeStore,
+    private val engine: DigitalKeyEngine,
     @ApplicationContext private val appContext: Context,
 ) : ViewModel() {
 
@@ -182,12 +196,9 @@ class AppViewModel @Inject constructor(
 
     private var poll: Job? = null
     private var memberDayJob: Job? = null
-    private var bleJob: Job? = null
     private var updateCheckJob: Job? = null
     private var updateDownloadJob: Job? = null
     private var lastAutoUpdateAttemptAt = 0L
-    private var bleForeground = true
-    private val bleWake = Channel<Unit>(Channel.CONFLATED)
     private var activeSessionKey = ""
     private var lastRiskSmsSentAt = 0L
     private var smsCooldownJob: Job? = null
@@ -222,6 +233,8 @@ class AppViewModel @Inject constructor(
                 } else {
                     activeSessionKey = ""
                     poll?.cancel()
+                    // 没有登录态就控不了车：洗车/维修模式跟着关掉，免得下次登录时还在保持解锁。
+                    if (wash.enabled.value) wash.setEnabled(false)
                     stopDigitalKey()
                     sync.reset()
                     _state.update {
@@ -297,7 +310,55 @@ class AppViewModel @Inject constructor(
             controller.bleRkeReady.collectLatest { on -> _state.update { it.copy(bleRke = on) } }
         }
         viewModelScope.launch {
-            pileAuth.state.collectLatest { pile -> _state.update { it.copy(pile = pile) } }
+            controller.bleRssi.collectLatest { r -> _state.update { it.copy(bleRssi = r) } }
+        }
+        viewModelScope.launch {
+            autoKey.enabled.collectLatest { on -> _state.update { it.copy(autoKeyEnabled = on) } }
+        }
+        viewModelScope.launch {
+            wash.enabled.collectLatest { on -> _state.update { it.copy(washMode = on) } }
+        }
+        viewModelScope.launch {
+            // 洗车/维修模式的自动解锁缺控车码：App 在前台就直接弹输码框，和手动点「解锁」一样。
+            engine.washPinRequest.collect {
+                if (_state.value.pinPending == null && _state.value.session != null) {
+                    _state.update {
+                        it.copy(
+                            pinPending = ControlRequest(ControlCmd.UnLockDoor),
+                            pinTitle = "输入 6 位控车码",
+                            pinSub = "解锁 · 洗车/维修模式",
+                            authIsSms = false,
+                            pinVerifying = false,
+                            pinError = "",
+                            pinResetSeq = it.pinResetSeq + 1,
+                        )
+                    }
+                }
+            }
+        }
+        viewModelScope.launch {
+            // 车况里的停车位置落盘，位置门控靠它判断手机离车多远。
+            _state.map { it.vehicle }.distinctUntilChanged().collect { vehicle ->
+                if (vehicle.hasFix) autoKey.saveCarLocation(vehicle.lat, vehicle.lng)
+                // 界面轮询拿到的是最新锁车状态，常驻通知跟着更新。
+                engine.reportSnapshot(vehicle)
+            }
+        }
+        viewModelScope.launch {
+            pileAuth.state.collect { pile ->
+                val wasCharging = _state.value.pile.connector == ConnectorState.CHARGING
+                _state.update { it.copy(pile = pile) }
+                // 桩刚启停成功：让车端立即上传一次车况再补读，页面上的充电数据不用等下一轮轮询。
+                if (wasCharging != (pile.connector == ConnectorState.CHARGING)) sync.settle()
+            }
+        }
+        viewModelScope.launch {
+            pileAuth.notices.collect { toast(it) }
+        }
+        viewModelScope.launch {
+            _state.map { it.vehicle.gunConnected to it.vehicle.charging }
+                .distinctUntilChanged()
+                .collect { (gun, charging) -> pileAuth.onGun(gun, charging) }
         }
         viewModelScope.launch {
             alertStore.items.collectLatest { items -> _state.update { it.copy(alerts = items) } }
@@ -363,6 +424,8 @@ class AppViewModel @Inject constructor(
                 is Outcome.Ok -> {
                     poll?.cancel()
                     controller.disconnectBle()
+                    // 洗车/维修模式只针对当时那一辆车，换车就关掉。
+                    if (wash.enabled.value) wash.setEnabled(false)
                     vehicleRepo.disconnectMqtt()
                     sync.reset()
                     _state.update {
@@ -413,46 +476,58 @@ class AppViewModel @Inject constructor(
     }
 
     fun startDigitalKey() {
-        if (bleJob?.isActive == true) {
-            bleWake.trySend(Unit)
-            return
-        }
-        bleJob = viewModelScope.launch {
-            var forceNext = true
-            while (true) {
-                val carId = _state.value.session?.carId.orEmpty()
-                if (carId.isBlank()) {
-                    withTimeoutOrNull(1_000L) { bleWake.receive() }
-                    continue
-                }
-                val force = forceNext
-                forceNext = false
-                when (controller.downloadBleKey()) {
-                    is Outcome.Ok -> controller.probeBle(urgent = bleForeground, force = force)
-                    is Outcome.Err -> Unit
-                }
-                val waitMs = when {
-                    !bleForeground -> BLE_BG_INTERVAL_MS
-                    _state.value.ble == BleLinkState.Connected -> BLE_FG_VERIFY_CONNECTED_MS
-                    else -> BLE_FG_SCAN_GAP_MS
-                }
-                if (withTimeoutOrNull(waitMs) { bleWake.receive() } != null) {
-                    forceNext = true
-                }
+        engine.poke()
+        // 登录/授权回调都会走到这里：两个开关有任意一个开着就把保活服务补上。
+        if (autoKey.enabled.value || wash.enabled.value) {
+            runCatching {
+                ContextCompat.startForegroundService(appContext, DigitalKeyService.intent(appContext))
             }
         }
     }
 
     fun onForeground() {
-        bleForeground = true
-        controller.setBleForeground(true)
+        engine.setUiForeground(true)
         sync.onForeground()
     }
 
     fun onBackground() {
-        bleForeground = false
-        controller.setBleForeground(false)
+        engine.setUiForeground(false)
         sync.onBackground()
+    }
+
+    /** 无感开闭锁总开关：开启即拉起保活服务，关闭即停止。 */
+    fun setAutoKeyEnabled(on: Boolean) {
+        autoKey.setEnabled(on)
+        if (on) {
+            runCatching {
+                ContextCompat.startForegroundService(appContext, DigitalKeyService.intent(appContext))
+            }.onFailure { Diag.w("autokey", "start service fail: ${it.javaClass.simpleName}") }
+            engine.poke()
+            toast("无感开闭锁已开启", ToastKind.Ok)
+        } else {
+            // 洗车/维修模式还开着的话，保活服务要留给它用。
+            if (!wash.enabled.value) {
+                appContext.stopService(DigitalKeyService.intent(appContext))
+                // 服务没在跑时 stopService 不会触发 onDestroy，心跳得在这里撤掉。
+                KeepAlive.stop(appContext)
+            }
+            engine.poke()
+            toast("已关闭无感开闭锁")
+        }
+    }
+
+    /** 洗车/维修模式：开启后车辆保持解锁，直到手动关闭或满 12 小时。 */
+    fun setWashMode(on: Boolean) {
+        wash.setEnabled(on)
+        if (on) {
+            runCatching {
+                ContextCompat.startForegroundService(appContext, DigitalKeyService.intent(appContext))
+            }.onFailure { Diag.w("autokey", "start service fail: ${it.javaClass.simpleName}") }
+            toast("洗车/维修模式已开启，车辆将保持解锁", ToastKind.Ok)
+        } else {
+            if (!autoKey.enabled.value) appContext.stopService(DigitalKeyService.intent(appContext))
+            toast("已关闭洗车/维修模式")
+        }
     }
 
     /**
@@ -462,6 +537,11 @@ class AppViewModel @Inject constructor(
      * 读不到就照原样发，不能让按钮因为网络慢变成没反应。
      */
     fun toggleLock(cmd: ControlCmd) {
+        // 洗车/维修模式开启时锁了也会被自动解锁，直接说清楚，不发这条注定被撤回的指令。
+        if (cmd == ControlCmd.LockDoor && wash.enabled.value) {
+            toast("洗车/维修模式开启中，车辆会保持解锁")
+            return
+        }
         if (sync.lockTrusted()) {
             requestControl(cmd)
             return
@@ -481,13 +561,8 @@ class AppViewModel @Inject constructor(
 
     /** 回到前台立刻扫一轮或核对连接。走远再回来打开 App 时，别干等定时轮询。 */
     fun pokeDigitalKey() {
-        bleForeground = true
-        controller.setBleForeground(true)
-        if (bleJob?.isActive == true) {
-            bleWake.trySend(Unit)
-        } else if (!_state.value.session?.carId.isNullOrBlank()) {
-            startDigitalKey()
-        }
+        engine.setUiForeground(true)
+        engine.poke()
     }
 
     /** 回前台补打一次签到，顺手刷新积分（签到会加分）。已签过会立刻返回。 */
@@ -779,22 +854,23 @@ class AppViewModel @Inject constructor(
     }
 
     fun stopDigitalKey() {
-        bleJob?.cancel()
-        bleJob = null
         controller.disconnectBle()
+        appContext.stopService(DigitalKeyService.intent(appContext))
     }
 
     fun setPilePin(pin: String) = pileAuth.setPin(pin)
 
     fun setPileRemember() = pileAuth.setRemember(!_state.value.pile.rememberPin)
 
+    fun setPilePhone(phone: String) = pileAuth.setPhone(phone)
+
+    fun togglePileAutoStart() = pileAuth.setAutoStart(!_state.value.pile.autoStart)
+
     fun scanPile() = pileAuth.startScan()
 
-    fun pairPile(address: String) {
-        viewModelScope.launch {
-            toast(pileAuth.pair(address))
-        }
-    }
+    fun bindPile(address: String) = pileAuth.bind(address)
+
+    fun togglePileCharge() = pileAuth.toggleCharge()
 
     fun toast(message: String, kind: ToastKind = ToastKind.Info) {
         val shown = friendlyMessage(message)
@@ -998,6 +1074,8 @@ class AppViewModel @Inject constructor(
             }
         } else {
             _state.update { it.copy(pinPending = null, pinVerifying = false, pinError = "") }
+            // 洗车/维修模式期间输过的控车码，后台自动解锁接着用。
+            engine.rememberWashPin(pin)
             dispatch(pending.copy(pin = pin))
         }
     }
@@ -1341,15 +1419,6 @@ class AppViewModel @Inject constructor(
 
         /** GATT 掉线后等多久还没连上，就按走远自动锁来显示。短于监督超时，避开中距离假掉线。 */
         private const val WALK_AWAY_LOCK_MS = 5_000L
-
-        /** 前台已连接时定时核对 OS GATT 活性间隔。 */
-        private const val BLE_FG_VERIFY_CONNECTED_MS = 3_000L
-
-        /** 前台未连接时加快蓝牙检测频率。 */
-        private const val BLE_FG_SCAN_GAP_MS = 4_500L
-
-        /** 后台低功耗检测间隔。 */
-        private const val BLE_BG_INTERVAL_MS = 25_000L
 
         /** 风控短信发送冷却时间（60 秒）。 */
         private const val SMS_COOLDOWN_MS = 60_000L

@@ -53,6 +53,7 @@ import net.neet.zoom.core.designsystem.component.ZoomCard
 import net.neet.zoom.core.designsystem.component.ZoomIcon
 import net.neet.zoom.core.designsystem.component.ZoomNavBar
 import net.neet.zoom.core.designsystem.component.ZoomSection
+import net.neet.zoom.core.designsystem.component.ZoomSwitch
 import net.neet.zoom.core.designsystem.component.zoomPanePadding
 import net.neet.zoom.core.designsystem.component.zoomPress
 import net.neet.zoom.core.designsystem.component.zoomSurface
@@ -79,6 +80,8 @@ private const val HOLD_MS = 800L
  *
  * [bleRke] 为真时，有 RKE 码的高风险指令从长按降级成单击（[ControlCmd.confirmVia]）。
  * 锁车走 [onToggleLock]：显示态可能落后，那边会先核实再决定发哪个方向。
+ *
+ * [washMode] 是洗车/维修模式：开启期间车辆保持解锁，车没锁是预期状态，不再当成注意事项。
  */
 @Composable
 fun ControlAllScreen(
@@ -86,17 +89,20 @@ fun ControlAllScreen(
     vehicle: VehicleSnapshot,
     bleRke: Boolean,
     features: CarFeatures = CarFeatures.Empty,
+    washMode: Boolean = false,
     onCmd: (ControlCmd) -> Unit,
     onToggleLock: (ControlCmd) -> Unit,
+    onWashMode: (Boolean) -> Unit = {},
 ) {
     // 这辆车没有天窗能力时，遮阳帘的卡片和状态行都不出现：点了只会等一分钟再失败。
     val sunroof = features.sunroof
     Column(Modifier.fillMaxSize()) {
         ZoomNavBar("全部车控", onBack)
         LazyColumn(Modifier.fillMaxSize(), contentPadding = zoomPanePadding(tabs = false)) {
-            item { Overview(vehicle, sunroof) }
+            item { Overview(vehicle, sunroof, washMode) }
             item { ZoomSection("车门") }
-            item { LockCard(vehicle, onToggleLock) }
+            item { LockCard(vehicle, onToggleLock, washMode) }
+            item { WashModeCard(washMode, onWashMode) }
             item { ZoomSection("车窗", windowSummary(vehicle.windowMode())) }
             item { WindowCard(vehicle, bleRke, onCmd) }
             item { ZoomSection(if (sunroof) "遮阳帘与尾门" else "尾门") }
@@ -137,11 +143,12 @@ fun ControlAllScreen(
 // ---------------------------------------------------------------- 状态总览
 
 @Composable
-private fun Overview(v: VehicleSnapshot, sunroof: Boolean = true) {
+private fun Overview(v: VehicleSnapshot, sunroof: Boolean = true, washMode: Boolean = false) {
     val c = ZoomTheme.colors
     val mode = v.windowMode()
     val warns = buildList {
-        if (!v.doorsLocked) add("车门未锁")
+        // 洗车/维修模式本来就是要车不锁，这时不该一直提示「车门未锁」。
+        if (!v.doorsLocked && !washMode) add("车门未锁")
         if (mode == WindowMode.Slit) add("车窗留缝")
         if (mode == WindowMode.Open) add("车窗未关")
         if (v.trunkOpen) add("尾门打开")
@@ -287,7 +294,7 @@ private fun DrawScope.drawTopCar(c: ZoomColors, lockOpen: Boolean, winOpen: List
 // ---------------------------------------------------------------- 车门
 
 @Composable
-private fun LockCard(v: VehicleSnapshot, onToggleLock: (ControlCmd) -> Unit) {
+private fun LockCard(v: VehicleSnapshot, onToggleLock: (ControlCmd) -> Unit, washMode: Boolean) {
     val c = ZoomTheme.colors
     val locked = v.doorsLocked
     ZoomCard {
@@ -298,7 +305,11 @@ private fun LockCard(v: VehicleSnapshot, onToggleLock: (ControlCmd) -> Unit) {
                 BasicText(if (locked) "已锁车" else "已解锁", style = ZoomType.body.copy(color = c.text, fontWeight = FontWeight.SemiBold))
                 Spacer(Modifier.height(2.dp))
                 BasicText(
-                    if (locked) "四门已锁" else "离车记得锁车",
+                    when {
+                        washMode -> "洗车/维修模式保持解锁中"
+                        locked -> "四门已锁"
+                        else -> "离车记得锁车"
+                    },
                     style = ZoomType.footnote.copy(color = c.text2),
                 )
             }
@@ -309,6 +320,31 @@ private fun LockCard(v: VehicleSnapshot, onToggleLock: (ControlCmd) -> Unit) {
                 style = if (locked) ZoomButtonStyle.Secondary else ZoomButtonStyle.Primary,
                 small = true,
             )
+        }
+    }
+}
+
+/**
+ * 洗车/维修模式开关：开启后后台一直留意锁车状态，车被锁就解锁，满 12 小时自动关闭。
+ * 真正的检测和下发在 DigitalKeyEngine，这里只负责开关和说明。
+ */
+@Composable
+private fun WashModeCard(on: Boolean, onToggle: (Boolean) -> Unit) {
+    val c = ZoomTheme.colors
+    ZoomCard {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            IconWell(ZoomIcons.Unlock, warn = false, size = 38)
+            Spacer(Modifier.width(10.dp))
+            Column(Modifier.weight(1f)) {
+                BasicText("洗车/维修模式", style = ZoomType.body.copy(color = c.text, fontWeight = FontWeight.SemiBold))
+                Spacer(Modifier.height(2.dp))
+                BasicText(
+                    if (on) "保持解锁中 · 上锁后会自动解锁，12 小时后自动关闭" else "开启后保持车辆解锁，方便洗车、维修时进出",
+                    style = ZoomType.footnote.copy(color = c.text2),
+                )
+            }
+            Spacer(Modifier.width(10.dp))
+            ZoomSwitch(on, onToggle = { onToggle(!on) })
         }
     }
 }

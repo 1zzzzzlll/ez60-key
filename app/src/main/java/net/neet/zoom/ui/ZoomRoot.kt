@@ -202,10 +202,16 @@ fun ZoomRoot(
                     )
                 }
             }
+            val pileScanPending = remember { mutableStateOf(false) }
             val blePermissionLauncher = rememberLauncherForActivityResult(
                 ActivityResultContracts.RequestMultiplePermissions(),
             ) { granted ->
                 if (granted.values.all { it }) appVm.startDigitalKey()
+                // 搜充电桩时弹的授权：授完直接接着搜，不用让用户再点一次。
+                if (pileScanPending.value) {
+                    pileScanPending.value = false
+                    if (granted.values.all { it }) appVm.scanPile()
+                }
             }
             val bleReady = {
                 blePermissions.all {
@@ -213,6 +219,9 @@ fun ZoomRoot(
                 }
             }
             val notifyLauncher = rememberLauncherForActivityResult(
+                ActivityResultContracts.RequestPermission(),
+            ) { }
+            val bgLocationLauncher = rememberLauncherForActivityResult(
                 ActivityResultContracts.RequestPermission(),
             ) { }
             LaunchedEffect(loggedIn) {
@@ -355,13 +364,19 @@ fun ZoomRoot(
                                 tripKm = app.trips.sumOf { it.km },
                                 onPilePin = appVm::setPilePin,
                                 onPileRemember = appVm::setPileRemember,
+                                onPilePhone = appVm::setPilePhone,
+                                onPileAutoStart = appVm::togglePileAutoStart,
                                 onPileScan = {
                                     val ok = blePermissions.all {
                                         ContextCompat.checkSelfPermission(context, it) == PackageManager.PERMISSION_GRANTED
                                     }
-                                    if (ok) appVm.scanPile() else blePermissionLauncher.launch(blePermissions)
+                                    if (ok) appVm.scanPile() else {
+                                        pileScanPending.value = true
+                                        blePermissionLauncher.launch(blePermissions)
+                                    }
                                 },
-                                onPilePair = appVm::pairPile,
+                                onPileBind = appVm::bindPile,
+                                onPileToggle = appVm::togglePileCharge,
                             )
                             Tab.Me -> {
                                 val manualVm: ManualViewModel = hiltViewModel()
@@ -405,8 +420,10 @@ fun ZoomRoot(
                             vehicle = app.vehicle,
                             bleRke = app.bleRke,
                             features = app.features,
+                            washMode = app.washMode,
                             onCmd = appVm::requestControl,
                             onToggleLock = appVm::toggleLock,
+                            onWashMode = appVm::setWashMode,
                         )
                         Route.Guard -> GuardScreen(
                             vehicle = app.vehicle,
@@ -441,6 +458,8 @@ fun ZoomRoot(
                                 bleKeyMac = app.bleKeyMac,
                                 ble = app.ble,
                                 bleOfflineLeft = app.bleOfflineLeft,
+                                bleRssi = app.bleRssi,
+                                autoKeyEnabled = app.autoKeyEnabled,
                                 onBack = nav::back,
                                 onTheme = appVm::setTheme,
                                 onPaint = appVm::setPaint,
@@ -451,6 +470,24 @@ fun ZoomRoot(
                                 onSwitchVehicle = appVm::switchVehicle,
                                 onRetryKey = {
                                     if (bleReady()) appVm.retryDigitalKey() else blePermissionLauncher.launch(blePermissions)
+                                },
+                                onSetAutoKey = { on ->
+                                    if (on && !bleReady()) blePermissionLauncher.launch(blePermissions)
+                                    if (on && bleReady() &&
+                                        Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+                                        ContextCompat.checkSelfPermission(
+                                            context,
+                                            Manifest.permission.ACCESS_BACKGROUND_LOCATION,
+                                        ) != PackageManager.PERMISSION_GRANTED
+                                    ) {
+                                        bgLocationLauncher.launch(Manifest.permission.ACCESS_BACKGROUND_LOCATION)
+                                    }
+                                    appVm.setAutoKeyEnabled(on)
+                                },
+                                onRequestBackgroundLocation = {
+                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                                        bgLocationLauncher.launch(Manifest.permission.ACCESS_BACKGROUND_LOCATION)
+                                    }
                                 },
                                 onLogout = { appVm.logout(); nav.logout() },
                                 diagHint = diagHint,

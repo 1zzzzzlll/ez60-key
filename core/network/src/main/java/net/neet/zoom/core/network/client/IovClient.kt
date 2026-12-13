@@ -60,6 +60,10 @@ class IovClient @Inject constructor(
             } else {
                 Outcome.Ok(root)
             }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            // 协程取消不是网络失败：转成 Outcome.Err 会把「正常取消」记成错误日志，
+            // 还会让上层把已取消的请求当成业务失败去提示。
+            throw e
         } catch (t: Throwable) {
             net.neet.zoom.core.common.Diag.w("iov", "$path ${t.javaClass.simpleName}")
             Outcome.Err(networkFailure(t), t)

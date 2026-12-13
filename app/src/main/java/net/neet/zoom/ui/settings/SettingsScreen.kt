@@ -79,6 +79,8 @@ fun SettingsScreen(
     bleKeyMac: String,
     ble: BleLinkState,
     bleOfflineLeft: Int,
+    bleRssi: Int? = null,
+    autoKeyEnabled: Boolean = false,
     onBack: () -> Unit,
     onTheme: (ThemeMode) -> Unit,
     onPaint: (PaintId) -> Unit,
@@ -88,6 +90,8 @@ fun SettingsScreen(
     onLoadVehicles: (force: Boolean) -> Unit = {},
     onSwitchVehicle: (MemberVehicle, () -> Unit) -> Unit = { _, _ -> },
     onRetryKey: () -> Unit,
+    onSetAutoKey: (Boolean) -> Unit = {},
+    onRequestBackgroundLocation: () -> Unit = {},
     onLogout: () -> Unit,
     diagHint: String = "还没有记录",
     onShareDiag: () -> Unit = {},
@@ -100,6 +104,7 @@ fun SettingsScreen(
     val c = ZoomTheme.colors
     var vehicleSheet by remember { mutableStateOf(false) }
     var nickDialog by remember { mutableStateOf(false) }
+    var keySheet by remember { mutableStateOf(false) }
     val vehicleSub = currentVehicleSubtitle(session)
     val nickSub = carNickname.ifBlank { "${session?.displayName ?: "我的爱车"} · 仅保存在本地" }
     val keySub = when {
@@ -213,9 +218,9 @@ fun SettingsScreen(
                     )
                     ZoomListRow(
                         "数字钥匙",
-                        keySub,
+                        if (autoKeyEnabled) "无感开闭锁已开启 · $keySub" else keySub,
                         ZoomIcons.Key,
-                        onClick = onRetryKey,
+                        onClick = { keySheet = true },
                     )
                 }
             }
@@ -305,6 +310,19 @@ fun SettingsScreen(
                 nickDialog = false
                 onCarNickname(next)
             },
+        )
+    }
+
+    if (keySheet) {
+        DigitalKeySheet(
+            ble = ble,
+            offlineLeft = bleOfflineLeft,
+            rssi = bleRssi,
+            autoEnabled = autoKeyEnabled,
+            onToggleAuto = onSetAutoKey,
+            onRetryKey = onRetryKey,
+            onRequestBackgroundLocation = onRequestBackgroundLocation,
+            onDismiss = { keySheet = false },
         )
     }
 }

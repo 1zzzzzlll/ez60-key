@@ -57,6 +57,7 @@ private fun typed(t: Throwable): String? = when (t) {
     is ConnectException, is NoRouteToHostException -> "连不上车控服务"
     is SSLException -> "安全连接失败"
     is EOFException -> "网络中断"
+    is java.util.concurrent.CancellationException -> "已取消"
     is SocketException -> fromText(t.message.orEmpty()) ?: "网络连接中断"
     else -> null
 }

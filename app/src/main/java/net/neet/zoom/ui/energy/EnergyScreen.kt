@@ -36,6 +36,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import net.neet.zoom.core.bt.ConnectorState
 import net.neet.zoom.core.bt.PileState
 import net.neet.zoom.core.designsystem.component.HoldButton
 import net.neet.zoom.core.designsystem.component.ZoomButton
@@ -82,8 +83,11 @@ fun EnergyScreen(
     tripKm: Double = 0.0,
     onPilePin: (String) -> Unit = {},
     onPileRemember: () -> Unit = {},
+    onPilePhone: (String) -> Unit = {},
+    onPileAutoStart: () -> Unit = {},
     onPileScan: () -> Unit = {},
-    onPilePair: (String) -> Unit = {},
+    onPileBind: (String) -> Unit = {},
+    onPileToggle: () -> Unit = {},
 ) {
     val c = ZoomTheme.colors
     val context = LocalContext.current
@@ -263,22 +267,72 @@ fun EnergyScreen(
                 )
             }
         }
-        item { ZoomSection("家充桩认证") }
+        item { ZoomSection("家充桩") }
         item {
             ZoomCard(padding = PaddingValues(16.dp, 12.dp, 16.dp, 8.dp)) {
-                BasicText("经典蓝牙配对即认证，给预约交流充电用", style = ZoomType.caption.copy(color = c.text3))
-                if (pile.lastAddress.isNotBlank()) {
-                    Spacer(Modifier.height(10.dp))
-                    BasicText(
-                        "已认证 · ${pile.lastName.ifBlank { pile.lastAddress }}",
-                        style = ZoomType.subhead.copy(color = c.text, fontWeight = FontWeight.SemiBold),
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        BasicText("插枪自动启动充电", style = ZoomType.body.copy(color = c.text, fontWeight = FontWeight.SemiBold))
+                        Spacer(Modifier.height(4.dp))
+                        BasicText(
+                            "插上充电枪后用蓝牙让充电桩开始供电，何时充电仍由上方的预约充电决定",
+                            style = ZoomType.caption.copy(color = c.text3),
+                        )
+                    }
+                    Spacer(Modifier.size(12.dp))
+                    ZoomSwitch(pile.autoStart, onToggle = onPileAutoStart)
+                }
+                Spacer(Modifier.height(8.dp))
+                ZoomListRow(
+                    "充电桩",
+                    "支持均悦充（JOYCHARGE）家用充电桩，点这里搜索并选择",
+                    trailing = {
+                        BasicText(
+                            when {
+                                pile.scanning -> "搜索中…"
+                                pile.boundName.isNotBlank() -> pile.boundName
+                                else -> "未绑定"
+                            },
+                            style = ZoomType.subhead.copy(color = c.text2),
+                        )
+                    },
+                    onClick = onPileScan,
+                )
+                if (pile.boundAddress.isNotBlank()) {
+                    ZoomListRow(
+                        "充电桩状态",
+                        divider = false,
+                        showChevron = false,
+                        trailing = {
+                            BasicText(pile.connector.label, style = ZoomType.subhead.copy(color = c.text2))
+                        },
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    ZoomButton(
+                        text = when {
+                            pile.busy -> "处理中…"
+                            pile.connector == ConnectorState.CHARGING -> "停止充电"
+                            else -> "启动充电"
+                        },
+                        onClick = onPileToggle,
+                        modifier = Modifier.fillMaxWidth(),
+                        style = ZoomButtonStyle.Secondary,
+                        enabled = !pile.busy,
                     )
                 }
                 Spacer(Modifier.height(12.dp))
                 ZoomInput(
+                    pile.phone,
+                    onPilePhone,
+                    "均悦充账号手机号（可不填）",
+                    modifier = Modifier.fillMaxWidth(),
+                    keyboardType = KeyboardType.Number,
+                )
+                Spacer(Modifier.height(8.dp))
+                ZoomInput(
                     pile.pin,
                     onPilePin,
-                    "PIN（可留空）",
+                    "配对 PIN（和充电桩配对过的不用填）",
                     modifier = Modifier.fillMaxWidth(),
                     keyboardType = KeyboardType.Number,
                 )
@@ -288,16 +342,6 @@ fun EnergyScreen(
                     showChevron = false,
                     divider = false,
                 )
-                ZoomButton(
-                    text = when {
-                        pile.pairing -> "配对中…"
-                        pile.scanning -> "扫描中…"
-                        else -> "扫描附近充电桩"
-                    },
-                    onClick = onPileScan,
-                    modifier = Modifier.fillMaxWidth(),
-                    enabled = !pile.scanning && !pile.pairing,
-                )
                 if (pile.status.isNotBlank()) {
                     Spacer(Modifier.height(8.dp))
                     BasicText(pile.status, style = ZoomType.subhead.copy(color = c.text2, lineHeight = 16.sp))
@@ -305,14 +349,10 @@ fun EnergyScreen(
                 pile.devices.forEach { device ->
                     ZoomListRow(
                         device.name,
-                        buildString {
-                            append(device.address)
-                            if (device.bonded) append(" · 已配对")
-                            device.rssi?.let { append(" · $it dBm") }
-                        },
+                        device.address + if (device.bonded) " · 已配对" else "",
                         ZoomIcons.Pile,
                         divider = false,
-                        onClick = { onPilePair(device.address) },
+                        onClick = { onPileBind(device.address) },
                     )
                 }
             }
