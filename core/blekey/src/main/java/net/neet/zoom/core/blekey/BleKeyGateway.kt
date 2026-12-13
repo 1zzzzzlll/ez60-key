@@ -22,14 +22,18 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -96,7 +100,7 @@ interface BleKeyGateway {
      * 无感开闭锁的常驻近场监视：按车钥匙 MAC 注册一个**持续**的低功耗 BLE 扫描，
      * 扫到就尝试握手建链。定时器在 CPU 休眠时不会跑，靠近检测必须交给蓝牙控制器本身。
      */
-    fun setPresenceWatch(on: Boolean)
+    fun setPresenceWatch(on: Boolean, fast: Boolean = false)
     fun disconnect()
     suspend fun sendRke(cmd: ControlCmd): Result<Unit>
 }
@@ -186,6 +190,9 @@ class AndroidBleKeyGateway @Inject constructor(
 
     @Volatile
     private var presenceWatch = false
+
+    /** 走动或亮屏时用快速搜索，否则用最省电的搜索。 */
+    private val _watchFast = MutableStateFlow(false)
 
     private var watchJob: Job? = null
 
@@ -352,7 +359,11 @@ class AndroidBleKeyGateway @Inject constructor(
         }
     }
 
-    override fun setPresenceWatch(on: Boolean) {
+    override fun setPresenceWatch(on: Boolean, fast: Boolean) {
+        if (fast != _watchFast.value) {
+            Diag.i("ble", "watch fast=$fast")
+            _watchFast.value = fast
+        }
         if (on == presenceWatch) return
         presenceWatch = on
         if (on) {
@@ -399,7 +410,17 @@ class AndroidBleKeyGateway @Inject constructor(
                 delay(2_000L)
                 continue
             }
-            val rssi = awaitCarAdvertising(mac)
+            // 省电搜索只在很小一部分时间里监听，站在车边也要等好几秒才发现；
+            // 走动或亮屏时换成快速搜索。搜索方式一变就按新的方式重新开始。
+            val fast = _watchFast.value
+            val rssi = coroutineScope {
+                val hit = async { awaitCarAdvertising(mac, fast) }
+                val flipped = async { _watchFast.first { it != fast } }
+                select {
+                    hit.onAwait { it }
+                    flipped.onAwait { null }
+                }
+            }
             if (rssi == null) {
                 delay(1_000L)
                 continue
@@ -427,7 +448,7 @@ class AndroidBleKeyGateway @Inject constructor(
 
     /** 持续扫描直到看到目标 MAC 的广播，返回其 RSSI；无超时，靠取消（关监视/关扫描）退出。 */
     @SuppressLint("MissingPermission")
-    private suspend fun awaitCarAdvertising(mac: String): Int? {
+    private suspend fun awaitCarAdvertising(mac: String, fast: Boolean): Int? {
         val adapter = try {
             (context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager)?.adapter
         } catch (_: SecurityException) {
@@ -442,7 +463,7 @@ class AndroidBleKeyGateway @Inject constructor(
             Diag.w("ble", "watch no scanner")
             return null
         }
-        Diag.i("ble", "watch scan registering mac=$mac")
+        Diag.i("ble", "watch scan registering mac=$mac mode=${if (fast) "balanced" else "low-power"}")
         return suspendCancellableCoroutine { cont ->
             val cb = object : ScanCallback() {
                 override fun onScanResult(callbackType: Int, result: ScanResult) {
@@ -460,7 +481,7 @@ class AndroidBleKeyGateway @Inject constructor(
             }
             val filter = ScanFilter.Builder().setDeviceAddress(mac.uppercase()).build()
             val settings = ScanSettings.Builder()
-                .setScanMode(ScanSettings.SCAN_MODE_LOW_POWER)
+                .setScanMode(if (fast) ScanSettings.SCAN_MODE_BALANCED else ScanSettings.SCAN_MODE_LOW_POWER)
                 .build()
             runCatching { scanner.startScan(listOf(filter), settings, cb) }
                 .onFailure {

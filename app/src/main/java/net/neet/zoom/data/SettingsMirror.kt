@@ -44,6 +44,7 @@ class SettingsMirror @Inject constructor(
     private val trips: TripStore,
     private val pile: PileAuth,
     private val autoKey: AutoKeyStore,
+    private val wash: WashModeStore,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var pending: Job? = null
@@ -101,6 +102,7 @@ class SettingsMirror @Inject constructor(
         trips.reload()
         pile.reload()
         autoKey.reload()
+        wash.reload()
     }
 
     private fun watch() {
@@ -202,6 +204,7 @@ class SettingsMirror @Inject constructor(
             "zoom_scenes",  // 自定义场景
             "zoom_trips",   // 行程记录
             "zoom_auto_key", // 无感开闭锁开关
+            "zoom_wash_mode", // 洗车/维修模式开关
         )
     }
 }

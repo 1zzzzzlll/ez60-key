@@ -8,6 +8,7 @@ import dagger.hilt.android.AndroidEntryPoint
 import javax.inject.Inject
 import net.neet.zoom.core.auth.AuthRepository
 import net.neet.zoom.data.AutoKeyStore
+import net.neet.zoom.data.WashModeStore
 
 /** 开机/应用更新后把无感开闭锁的服务拉起来。connectedDevice 类型允许从 BOOT_COMPLETED 启动。 */
 @AndroidEntryPoint
@@ -19,12 +20,18 @@ class BootReceiver : BroadcastReceiver() {
     @Inject
     lateinit var auth: AuthRepository
 
+    @Inject
+    lateinit var wash: WashModeStore
+
+    @Inject
+    lateinit var engine: DigitalKeyEngine
+
     override fun onReceive(context: Context, intent: Intent) {
         when (intent.action) {
             Intent.ACTION_BOOT_COMPLETED, Intent.ACTION_MY_PACKAGE_REPLACED -> Unit
             else -> return
         }
-        if (!autoKey.enabled.value || auth.session.value == null) return
+        if ((!autoKey.enabled.value && !wash.enabled.value) || auth.session.value == null) return
         runCatching {
             ContextCompat.startForegroundService(context, DigitalKeyService.intent(context))
         }.onFailure {
@@ -34,5 +41,7 @@ class BootReceiver : BroadcastReceiver() {
                 "boot start service fail: ${it.javaClass.simpleName}",
             )
         }
+        // 定时唤醒不跨重启：洗车模式开着就把下一轮排上，顺便立刻查一次。
+        if (wash.enabled.value) engine.onWashTick()
     }
 }

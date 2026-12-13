@@ -78,6 +78,7 @@ import net.neet.zoom.data.MemberDayNotifier
 import net.neet.zoom.data.SceneStore
 import net.neet.zoom.data.SettingsMirror
 import net.neet.zoom.data.TripStore
+import net.neet.zoom.data.WashModeStore
 import net.neet.zoom.service.DigitalKeyEngine
 import net.neet.zoom.service.DigitalKeyService
 import net.neet.zoom.ui.manual.ManualWebHolder
@@ -106,6 +107,8 @@ data class AppUiState(
     val bleRssi: Int? = null,
     /** 无感开闭锁总开关。 */
     val autoKeyEnabled: Boolean = false,
+    /** 洗车/维修模式：开启期间车辆保持解锁。 */
+    val washMode: Boolean = false,
     val pile: PileState = PileState(),
     val hud: HudState = HudState(),
     val toasts: List<ToastItem> = emptyList(),
@@ -169,6 +172,7 @@ class AppViewModel @Inject constructor(
     // 只为了让它在启动时被构造：卸载重装后会自动把用户设置补回来。
     @Suppress("unused") private val settingsMirror: SettingsMirror,
     private val autoKey: AutoKeyStore,
+    private val wash: WashModeStore,
     private val engine: DigitalKeyEngine,
     @ApplicationContext private val appContext: Context,
 ) : ViewModel() {
@@ -227,6 +231,8 @@ class AppViewModel @Inject constructor(
                 } else {
                     activeSessionKey = ""
                     poll?.cancel()
+                    // 没有登录态就控不了车：洗车/维修模式跟着关掉，免得下次登录时还在保持解锁。
+                    if (wash.enabled.value) wash.setEnabled(false)
                     stopDigitalKey()
                     sync.reset()
                     _state.update {
@@ -308,6 +314,27 @@ class AppViewModel @Inject constructor(
             autoKey.enabled.collectLatest { on -> _state.update { it.copy(autoKeyEnabled = on) } }
         }
         viewModelScope.launch {
+            wash.enabled.collectLatest { on -> _state.update { it.copy(washMode = on) } }
+        }
+        viewModelScope.launch {
+            // 洗车/维修模式的自动解锁缺控车码：App 在前台就直接弹输码框，和手动点「解锁」一样。
+            engine.washPinRequest.collect {
+                if (_state.value.pinPending == null && _state.value.session != null) {
+                    _state.update {
+                        it.copy(
+                            pinPending = ControlRequest(ControlCmd.UnLockDoor),
+                            pinTitle = "输入 6 位控车码",
+                            pinSub = "解锁 · 洗车/维修模式",
+                            authIsSms = false,
+                            pinVerifying = false,
+                            pinError = "",
+                            pinResetSeq = it.pinResetSeq + 1,
+                        )
+                    }
+                }
+            }
+        }
+        viewModelScope.launch {
             // 车况里的停车位置落盘，位置门控靠它判断手机离车多远。
             _state.map { it.vehicle }.distinctUntilChanged().collect { vehicle ->
                 if (vehicle.hasFix) autoKey.saveCarLocation(vehicle.lat, vehicle.lng)
@@ -317,6 +344,14 @@ class AppViewModel @Inject constructor(
         }
         viewModelScope.launch {
             pileAuth.state.collectLatest { pile -> _state.update { it.copy(pile = pile) } }
+        }
+        viewModelScope.launch {
+            pileAuth.notices.collect { toast(it) }
+        }
+        viewModelScope.launch {
+            _state.map { it.vehicle.gunConnected to it.vehicle.charging }
+                .distinctUntilChanged()
+                .collect { (gun, charging) -> pileAuth.onGun(gun, charging) }
         }
         viewModelScope.launch {
             alertStore.items.collectLatest { items -> _state.update { it.copy(alerts = items) } }
@@ -382,6 +417,8 @@ class AppViewModel @Inject constructor(
                 is Outcome.Ok -> {
                     poll?.cancel()
                     controller.disconnectBle()
+                    // 洗车/维修模式只针对当时那一辆车，换车就关掉。
+                    if (wash.enabled.value) wash.setEnabled(false)
                     vehicleRepo.disconnectMqtt()
                     sync.reset()
                     _state.update {
@@ -433,8 +470,8 @@ class AppViewModel @Inject constructor(
 
     fun startDigitalKey() {
         engine.poke()
-        // 登录/授权回调都会走到这里：开关开着就把保活服务补上。
-        if (autoKey.enabled.value) {
+        // 登录/授权回调都会走到这里：两个开关有任意一个开着就把保活服务补上。
+        if (autoKey.enabled.value || wash.enabled.value) {
             runCatching {
                 ContextCompat.startForegroundService(appContext, DigitalKeyService.intent(appContext))
             }
@@ -461,9 +498,24 @@ class AppViewModel @Inject constructor(
             engine.poke()
             toast("无感开闭锁已开启", ToastKind.Ok)
         } else {
-            appContext.stopService(DigitalKeyService.intent(appContext))
+            // 洗车/维修模式还开着的话，保活服务要留给它用。
+            if (!wash.enabled.value) appContext.stopService(DigitalKeyService.intent(appContext))
             engine.poke()
             toast("已关闭无感开闭锁")
+        }
+    }
+
+    /** 洗车/维修模式：开启后车辆保持解锁，直到手动关闭或满 12 小时。 */
+    fun setWashMode(on: Boolean) {
+        wash.setEnabled(on)
+        if (on) {
+            runCatching {
+                ContextCompat.startForegroundService(appContext, DigitalKeyService.intent(appContext))
+            }.onFailure { Diag.w("autokey", "start service fail: ${it.javaClass.simpleName}") }
+            toast("洗车/维修模式已开启，车辆将保持解锁", ToastKind.Ok)
+        } else {
+            if (!autoKey.enabled.value) appContext.stopService(DigitalKeyService.intent(appContext))
+            toast("已关闭洗车/维修模式")
         }
     }
 
@@ -474,6 +526,11 @@ class AppViewModel @Inject constructor(
      * 读不到就照原样发，不能让按钮因为网络慢变成没反应。
      */
     fun toggleLock(cmd: ControlCmd) {
+        // 洗车/维修模式开启时锁了也会被自动解锁，直接说清楚，不发这条注定被撤回的指令。
+        if (cmd == ControlCmd.LockDoor && wash.enabled.value) {
+            toast("洗车/维修模式开启中，车辆会保持解锁")
+            return
+        }
         if (sync.lockTrusted()) {
             requestControl(cmd)
             return
@@ -794,13 +851,15 @@ class AppViewModel @Inject constructor(
 
     fun setPileRemember() = pileAuth.setRemember(!_state.value.pile.rememberPin)
 
+    fun setPilePhone(phone: String) = pileAuth.setPhone(phone)
+
+    fun togglePileAutoStart() = pileAuth.setAutoStart(!_state.value.pile.autoStart)
+
     fun scanPile() = pileAuth.startScan()
 
-    fun pairPile(address: String) {
-        viewModelScope.launch {
-            toast(pileAuth.pair(address))
-        }
-    }
+    fun bindPile(address: String) = pileAuth.bind(address)
+
+    fun togglePileCharge() = pileAuth.toggleCharge()
 
     fun toast(message: String, kind: ToastKind = ToastKind.Info) {
         val shown = friendlyMessage(message)
@@ -1004,6 +1063,8 @@ class AppViewModel @Inject constructor(
             }
         } else {
             _state.update { it.copy(pinPending = null, pinVerifying = false, pinError = "") }
+            // 洗车/维修模式期间输过的控车码，后台自动解锁接着用。
+            engine.rememberWashPin(pin)
             dispatch(pending.copy(pin = pin))
         }
     }

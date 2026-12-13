@@ -1,10 +1,22 @@
 package net.neet.zoom.service
 
+import android.Manifest
+import android.app.AlarmManager
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
+import android.os.SystemClock
 import android.widget.Toast
+import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
 import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -15,30 +27,39 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
+import net.neet.zoom.MainActivity
+import net.neet.zoom.R
 import net.neet.zoom.core.auth.AuthRepository
 import net.neet.zoom.core.auth.VehicleRepository
 import net.neet.zoom.core.blekey.BleLinkState
 import net.neet.zoom.core.blekey.nearCar
 import net.neet.zoom.core.common.Diag
 import net.neet.zoom.core.common.Outcome
+import net.neet.zoom.core.control.CloudControlImpl
 import net.neet.zoom.core.control.VehicleController
 import net.neet.zoom.core.model.ControlCmd
 import net.neet.zoom.core.model.ControlRequest
 import net.neet.zoom.core.model.VehicleSnapshot
 import net.neet.zoom.data.AppearanceStore
 import net.neet.zoom.data.AutoKeyStore
+import net.neet.zoom.data.WashModeStore
 
 private const val TAG = "autokey"
 
 /**
- * 数字钥匙的进程级引擎：探测循环 + 无感开闭锁状态机。
+ * 数字钥匙的进程级引擎：探测循环、无感开闭锁状态机，以及洗车/维修模式的保持解锁。
  *
  * 从 AppViewModel 搬出来是为了让它在界面销毁后继续工作：
  * DigitalKeyService 把进程保活，这里不依赖任何 ViewModel/Compose 生命周期。
@@ -52,11 +73,34 @@ class DigitalKeyEngine @Inject constructor(
     private val autoKey: AutoKeyStore,
     private val appearance: AppearanceStore,
     private val locationGate: LocationGate,
+    private val motionGate: MotionGate,
+    private val wash: WashModeStore,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val wake = Channel<Unit>(Channel.CONFLATED)
     private val rules = AutoKeyRules()
     private val rssiWindow = ArrayDeque<Int>()
+
+    /** 洗车/维修模式的检查一次只跑一轮：打开开关时的立即检查和定时唤醒可能撞在一起。 */
+    private val washMutex = Mutex()
+
+    @Volatile
+    private var washRules = WashModeRules()
+
+    /** 远程解锁被要求输控车码后置位：用户没输之前不再反复下发。 */
+    @Volatile
+    private var washPinWanted = false
+
+    /** 模式开启期间用户输过的控车码，只放内存；关闭模式或退出登录即清除。 */
+    @Volatile
+    private var washPin: String? = null
+
+    private var lastWashPullAt = 0L
+
+    private val _washPinRequest = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+
+    /** App 在前台时远程解锁缺控车码：通知界面直接弹输码框。 */
+    val washPinRequest: SharedFlow<Unit> = _washPinRequest
 
     @Volatile
     private var unlockJob: Job? = null
@@ -72,12 +116,15 @@ class DigitalKeyEngine @Inject constructor(
         scope.launch { autoWatch() }
         scope.launch {
             // 蓝牙常驻扫描只在「开关开着 且 离车不远 且 已登录」时运行；定位不可用时 LocationGate 回退为近车。
+            // 走动或亮屏时用快速搜索，站在车边才收得到信号的车也能及时被发现；静止时回到省电搜索。
             combine(
                 autoKey.enabled,
                 locationGate.nearCar,
                 auth.session,
-            ) { on, near, session -> on && near && session != null }
-                .collect { controller.setBlePresenceWatch(it) }
+                motionGate.moving,
+            ) { on, near, session, moving -> WatchWish(on && near && session != null, moving) }
+                .distinctUntilChanged()
+                .collect { controller.setBlePresenceWatch(it.on, it.fast) }
         }
         scope.launch {
             controller.bleRssi.collect { rssi ->
@@ -90,6 +137,19 @@ class DigitalKeyEngine @Inject constructor(
                     }
                 }
                 onProximity(rules.observeRssi(rssi), rssi)
+            }
+        }
+        scope.launch {
+            wash.enabled.collect { on ->
+                if (on) {
+                    washRules = WashModeRules()
+                    washPinWanted = false
+                    scheduleWashAlarm()
+                    onWashTick()
+                } else {
+                    washPin = null
+                    cancelWashAlarm()
+                }
             }
         }
     }
@@ -145,6 +205,7 @@ class DigitalKeyEngine @Inject constructor(
             val carId = auth.session.value?.carId.orEmpty()
             if (carId.isBlank()) {
                 locationGate.setActive(false)
+                motionGate.setActive(false)
                 withTimeoutOrNull(1_000L) { wake.receive() }
                 continue
             }
@@ -152,6 +213,7 @@ class DigitalKeyEngine @Inject constructor(
             forceNext = false
             val watch = autoKey.enabled.value && locationGate.nearCar.value
             locationGate.setActive(autoKey.enabled.value)
+            motionGate.setActive(autoKey.enabled.value)
             val connected = controller.bleState.value == BleLinkState.Connected
             when (controller.downloadBleKey()) {
                 is Outcome.Ok -> {
@@ -236,8 +298,9 @@ class DigitalKeyEngine @Inject constructor(
         val cpu = acquireCpu(WALK_AWAY_WAKELOCK_MS)
         try {
             delay(graceMs)
-            // 计时期间用户关了开关就什么都不做。
-            if (!autoKey.enabled.value) return
+            // 计时期间用户关了开关就什么都不做。洗车/维修模式要保持解锁，也不能在这里锁车，
+            // 否则人一走开 App 自己把车锁上，那个模式又去解锁，两个功能来回拉扯。
+            if (!autoKey.enabled.value || wash.enabled.value) return
             // 期间又连上（或扫描到车）、或信号回到近车，就当作没走远。
             if (controller.bleState.value.nearCar && rules.proximity != Proximity.FAR) return
             val snapshot = pullSnapshot(LOCK_PULL_TIMEOUT_MS)
@@ -305,6 +368,149 @@ class DigitalKeyEngine @Inject constructor(
         }
     }
 
+    // ---------------------------------------------------------------- 洗车/维修模式
+
+    /**
+     * 定时唤醒到了。熄屏后协程的定时器会停，查车况全靠它把进程叫醒。
+     * 返回这一轮检查的任务，调用方等它结束再放行唤醒。
+     */
+    fun onWashTick(): Job? {
+        if (!wash.enabled.value) return null
+        scheduleWashAlarm()
+        return scope.launch { washMutex.withLock { washCheck() } }
+    }
+
+    /** 用户在界面里输过一次控车码：后续自动解锁直接带上。 */
+    fun rememberWashPin(pin: String) {
+        if (!wash.enabled.value) return
+        washPin = pin
+        washPinWanted = false
+        context.getSystemService(NotificationManager::class.java)?.cancel(WASH_NOTIF_ID)
+    }
+
+    private suspend fun washCheck() {
+        if (!wash.enabled.value) return
+        val now = System.currentTimeMillis()
+        if (now - lastWashPullAt < WASH_PULL_GAP_MS) return
+        lastWashPullAt = now
+        if (WashModeRules.expired(wash.enabledAt(), now)) {
+            Diag.i(TAG, "wash mode expired")
+            wash.setEnabled(false)
+            notifyWash("已开启 12 小时，为安全起见已自动关闭")
+            return
+        }
+        if (auth.session.value == null) return
+        val cpu = acquireCpu(WASH_WAKELOCK_MS)
+        try {
+            val snapshot = pullSnapshot(UNLOCK_PULL_TIMEOUT_MS)
+            if (washPinWanted) {
+                // 没拿到控车码之前再发也是同样的结果，等用户处理；车被别的办法打开就作罢。
+                if (snapshot?.doorsLocked == false) washPinWanted = false
+                return
+            }
+            when (washRules.check(snapshot, now)) {
+                WashAction.Unlock -> {
+                    val r = controller.submit(ControlRequest(ControlCmd.UnLockDoor, pin = washPin))
+                    val at = System.currentTimeMillis()
+                    when (r) {
+                        is Outcome.Ok -> {
+                            Diag.i(TAG, "wash unlock ok")
+                            _carLocked.value = false
+                            toast("洗车/维修模式：车辆已重新解锁")
+                        }
+                        is Outcome.Err -> {
+                            Diag.w(TAG, "wash unlock fail ${r.message}")
+                            when {
+                                r.message == CloudControlImpl.PIN_REQUIRED -> {
+                                    washPinWanted = true
+                                    requestWashPin()
+                                }
+                                washRules.failed(at) -> notifyWash("多次解锁都没成功，已暂停 10 分钟")
+                            }
+                        }
+                    }
+                }
+                WashAction.Paused -> notifyWash("多次解锁都没成功，已暂停 10 分钟")
+                WashAction.None, WashAction.Wait -> Unit
+            }
+        } finally {
+            cpu?.let { if (it.isHeld) it.release() }
+        }
+    }
+
+    private fun requestWashPin() {
+        Diag.i(TAG, "wash unlock needs pin fg=$uiForeground")
+        // 通知始终发：输码框可能被随手关掉，通知栏里要留着一个入口。
+        notifyWash("车辆已上锁，远程解锁需要控车码，点这里输入", openUnlock = true)
+        if (uiForeground) _washPinRequest.tryEmit(Unit)
+    }
+
+    private fun washAlarmIntent(): PendingIntent = PendingIntent.getBroadcast(
+        context,
+        WASH_ALARM_REQ,
+        Intent(context, WashModeReceiver::class.java).setAction(WashModeReceiver.ACTION_TICK),
+        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+    )
+
+    private fun scheduleWashAlarm() {
+        runCatching {
+            context.getSystemService(AlarmManager::class.java)?.setAndAllowWhileIdle(
+                AlarmManager.ELAPSED_REALTIME_WAKEUP,
+                SystemClock.elapsedRealtime() + WASH_TICK_MS,
+                washAlarmIntent(),
+            )
+        }.onFailure { Diag.w(TAG, "wash alarm fail ${it.javaClass.simpleName}") }
+    }
+
+    private fun cancelWashAlarm() {
+        runCatching { context.getSystemService(AlarmManager::class.java)?.cancel(washAlarmIntent()) }
+    }
+
+    /** 洗车/维修模式的事件通知。[openUnlock] 为真时点开直接发起解锁，缺控车码会弹输码框。 */
+    private fun notifyWash(text: String, openUnlock: Boolean = false) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            return
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            context.getSystemService(NotificationManager::class.java)?.let { mgr ->
+                if (mgr.getNotificationChannel(WASH_CHANNEL) == null) {
+                    mgr.createNotificationChannel(
+                        NotificationChannel(WASH_CHANNEL, "洗车/维修模式", NotificationManager.IMPORTANCE_DEFAULT).apply {
+                            description = "洗车或维修期间保持车辆解锁的提醒"
+                        },
+                    )
+                }
+            }
+        }
+        val open = if (openUnlock) {
+            MainActivity.widgetCommandIntent(context, ControlRequest(ControlCmd.UnLockDoor))
+        } else {
+            Intent(context, MainActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+        }
+        val tap = PendingIntent.getActivity(
+            context,
+            WASH_NOTIF_ID,
+            open,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val n = NotificationCompat.Builder(context, WASH_CHANNEL)
+            .setSmallIcon(R.drawable.ic_notify_lock)
+            .setContentTitle("洗车/维修模式")
+            .setContentText(text)
+            .setContentIntent(tap)
+            .setAutoCancel(true)
+            .setTimeoutAfter(WASH_NOTIF_TIMEOUT_MS)
+            .setCategory(NotificationCompat.CATEGORY_STATUS)
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .build()
+        runCatching { NotificationManagerCompat.from(context).notify(WASH_NOTIF_ID, n) }
+            .onFailure { Diag.w(TAG, "wash notify fail ${it.javaClass.simpleName}") }
+    }
+
     private fun acquireCpu(ms: Long): PowerManager.WakeLock? = runCatching {
         val pm = context.getSystemService(PowerManager::class.java) ?: return null
         pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "net.neet.zoom:autokey").apply {
@@ -336,5 +542,16 @@ class DigitalKeyEngine @Inject constructor(
         const val UNLOCK_WAKELOCK_MS = 25_000L
         const val WALK_AWAY_WAKELOCK_MS = 20_000L
         const val RSSI_SAMPLES = 3
+        const val WASH_TICK_MS = 60_000L
+        /** 拉车况加上等云端回执，留足一整轮的时间。 */
+        const val WASH_WAKELOCK_MS = 60_000L
+        /** 开启开关和定时唤醒撞在一起时，别连着拉两次车况。 */
+        const val WASH_PULL_GAP_MS = 20_000L
+        const val WASH_ALARM_REQ = 2301
+        const val WASH_NOTIF_ID = 2300
+        const val WASH_NOTIF_TIMEOUT_MS = 30 * 60_000L
+        const val WASH_CHANNEL = "wash_mode"
     }
 }
+
+private data class WatchWish(val on: Boolean, val fast: Boolean)

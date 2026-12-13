@@ -15,6 +15,8 @@
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
+    <!-- 联网设备类型的保活服务要求持有下面这类权限之一；没授权蓝牙的用户开洗车/维修模式时也要能启动它。 -->
+    <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
@@ -170,11 +172,16 @@
             android:name=".widget.WidgetPinnedReceiver"
             android:exported="false" />
 
-        <!-- 无感开闭锁保活服务；connectedDevice 允许从开机广播启动。 -->
+        <!-- 无感开闭锁与洗车/维修模式共用的保活服务；connectedDevice 允许从开机广播启动。 -->
         <service
             android:name=".service.DigitalKeyService"
             android:exported="false"
             android:foregroundServiceType="connectedDevice" />
+
+        <!-- 洗车/维修模式的定时唤醒，以及常驻通知上的「关闭」按钮；只接收本应用发出的广播。 -->
+        <receiver
+            android:name=".service.WashModeReceiver"
+            android:exported="false" />
 
         <receiver
             android:name=".service.BootReceiver"

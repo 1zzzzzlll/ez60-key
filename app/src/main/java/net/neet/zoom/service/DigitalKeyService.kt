@@ -26,9 +26,10 @@ import net.neet.zoom.R
 import net.neet.zoom.core.blekey.BleLinkState
 import net.neet.zoom.core.control.VehicleController
 import net.neet.zoom.data.AutoKeyStore
+import net.neet.zoom.data.WashModeStore
 
 /**
- * 无感开闭锁的保活壳：只负责常驻通知与进程存活，
+ * 无感开闭锁和洗车/维修模式共用的保活壳：只负责常驻通知与进程存活，
  * 探测/判定/下发都在 [DigitalKeyEngine] 里。
  */
 @AndroidEntryPoint
@@ -41,50 +42,65 @@ class DigitalKeyService : Service() {
     lateinit var autoKey: AutoKeyStore
 
     @Inject
+    lateinit var wash: WashModeStore
+
+    @Inject
     lateinit var engine: DigitalKeyEngine
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     override fun onCreate() {
         super.onCreate()
+        alive = true
         ensureChannel()
-        startForegroundCompat(notification(statusText(controller.bleState.value)))
+        startForegroundCompat(notification(statusText(controller.bleState.value, wash.enabled.value, engine.carLocked.value)))
         engine.poke()
         scope.launch {
-            combine(controller.bleState, engine.carLocked) { state, locked ->
-                statusText(state) + when (locked) {
-                    null -> ""
-                    true -> " · 车辆已闭锁"
-                    false -> " · 车辆未锁"
-                }
+            combine(controller.bleState, engine.carLocked, wash.enabled) { state, locked, washOn ->
+                statusText(state, washOn, locked)
             }.collect { updateNotification(it) }
+        }
+        scope.launch {
+            // 两个功能都关了，就没有理由再占着前台服务。
+            combine(autoKey.enabled, wash.enabled) { key, washOn -> key || washOn }
+                .collect { on -> if (!on) stopSelf() }
         }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (!autoKey.enabled.value) {
+        if (!autoKey.enabled.value && !wash.enabled.value) {
             stopSelf()
             return START_NOT_STICKY
         }
-        startForegroundCompat(notification(statusText(controller.bleState.value)))
+        startForegroundCompat(notification(statusText(controller.bleState.value, wash.enabled.value, engine.carLocked.value)))
         engine.poke()
         return START_STICKY
     }
 
     override fun onDestroy() {
+        alive = false
         scope.cancel()
         super.onDestroy()
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
-    private fun statusText(state: BleLinkState): String = when (state) {
-        BleLinkState.Connected -> "已连接车辆 · 靠近自动解锁，离开自动闭锁"
-        BleLinkState.Nearby -> "已发现车辆 · 正在建立数字钥匙通道"
-        else -> "正在搜寻车辆 · 靠近自动解锁，离开自动闭锁"
+    private fun statusText(state: BleLinkState, washOn: Boolean, locked: Boolean?): String {
+        val lock = when (locked) {
+            null -> ""
+            true -> " · 车辆已闭锁"
+            false -> " · 车辆未锁"
+        }
+        if (washOn) return "保持车辆解锁中$lock"
+        return when (state) {
+            BleLinkState.Connected -> "已连接车辆 · 靠近自动解锁，离开自动闭锁"
+            BleLinkState.Nearby -> "已发现车辆 · 正在建立数字钥匙通道"
+            else -> "正在搜寻车辆 · 靠近自动解锁，离开自动闭锁"
+        } + lock
     }
 
     private fun notification(text: String): Notification {
+        val washOn = wash.enabled.value
         val open = PendingIntent.getActivity(
             this,
             0,
@@ -92,15 +108,25 @@ class DigitalKeyService : Service() {
                 .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-        return NotificationCompat.Builder(this, CHANNEL)
+        val builder = NotificationCompat.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_notify_lock)
-            .setContentTitle("数字钥匙运行中")
+            .setContentTitle(if (washOn) "洗车/维修模式运行中" else "数字钥匙运行中")
             .setContentText(text)
             .setContentIntent(open)
             .setOngoing(true)
             .setShowWhen(false)
             .setPriority(NotificationCompat.PRIORITY_LOW)
-            .build()
+        if (washOn) {
+            // 洗车结束后不用回 App 里翻开关，通知栏上直接关掉。
+            val off = PendingIntent.getBroadcast(
+                this,
+                0,
+                Intent(this, WashModeReceiver::class.java).setAction(WashModeReceiver.ACTION_OFF),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+            builder.addAction(0, "关闭模式", off)
+        }
+        return builder.build()
     }
 
     private fun startForegroundCompat(n: Notification) {
@@ -132,6 +158,11 @@ class DigitalKeyService : Service() {
     companion object {
         private const val CHANNEL = "digital_key"
         private const val NOTIF_ID = 2200
+
+        /** 服务此刻是否在运行。定时唤醒据此决定要不要把被回收的进程重新拉起来。 */
+        @Volatile
+        var alive = false
+            private set
 
         fun intent(context: Context): Intent = Intent(context, DigitalKeyService::class.java)
     }

@@ -202,10 +202,16 @@ fun ZoomRoot(
                     )
                 }
             }
+            val pileScanPending = remember { mutableStateOf(false) }
             val blePermissionLauncher = rememberLauncherForActivityResult(
                 ActivityResultContracts.RequestMultiplePermissions(),
             ) { granted ->
                 if (granted.values.all { it }) appVm.startDigitalKey()
+                // 搜充电桩时弹的授权：授完直接接着搜，不用让用户再点一次。
+                if (pileScanPending.value) {
+                    pileScanPending.value = false
+                    if (granted.values.all { it }) appVm.scanPile()
+                }
             }
             val bleReady = {
                 blePermissions.all {
@@ -358,13 +364,19 @@ fun ZoomRoot(
                                 tripKm = app.trips.sumOf { it.km },
                                 onPilePin = appVm::setPilePin,
                                 onPileRemember = appVm::setPileRemember,
+                                onPilePhone = appVm::setPilePhone,
+                                onPileAutoStart = appVm::togglePileAutoStart,
                                 onPileScan = {
                                     val ok = blePermissions.all {
                                         ContextCompat.checkSelfPermission(context, it) == PackageManager.PERMISSION_GRANTED
                                     }
-                                    if (ok) appVm.scanPile() else blePermissionLauncher.launch(blePermissions)
+                                    if (ok) appVm.scanPile() else {
+                                        pileScanPending.value = true
+                                        blePermissionLauncher.launch(blePermissions)
+                                    }
                                 },
-                                onPilePair = appVm::pairPile,
+                                onPileBind = appVm::bindPile,
+                                onPileToggle = appVm::togglePileCharge,
                             )
                             Tab.Me -> {
                                 val manualVm: ManualViewModel = hiltViewModel()
@@ -408,8 +420,10 @@ fun ZoomRoot(
                             vehicle = app.vehicle,
                             bleRke = app.bleRke,
                             features = app.features,
+                            washMode = app.washMode,
                             onCmd = appVm::requestControl,
                             onToggleLock = appVm::toggleLock,
+                            onWashMode = appVm::setWashMode,
                         )
                         Route.Guard -> GuardScreen(
                             vehicle = app.vehicle,
