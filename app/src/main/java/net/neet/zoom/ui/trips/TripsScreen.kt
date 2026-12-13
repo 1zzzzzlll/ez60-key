@@ -31,6 +31,7 @@ import net.neet.zoom.core.model.byMonth
 import net.neet.zoom.core.model.km1
 import net.neet.zoom.core.model.monthLabel
 import net.neet.zoom.core.model.summarize
+import net.neet.zoom.data.TripStore
 
 @Composable
 fun TripsScreen(
@@ -38,29 +39,47 @@ fun TripsScreen(
     batteryKwh: Double,
     onBack: () -> Unit,
     onClear: () -> Unit,
+    liveTrip: Trip? = null,
 ) {
     val c = ZoomTheme.colors
+    val hasAny = trips.isNotEmpty() || liveTrip != null
     Column(Modifier.fillMaxSize()) {
         ZoomNavBar("行程记录", onBack)
         LazyColumn(Modifier.fillMaxSize(), contentPadding = zoomPanePadding(tabs = false)) {
-            if (trips.isEmpty()) {
+            if (!hasAny) {
                 item {
                     ZoomCard {
                         BasicText("还没有行程", style = ZoomType.subhead.copy(color = c.text2))
                     }
                 }
             } else {
-                val total = trips.summarize()
-                item {
-                    Spacer(Modifier.height(12.dp))
-                    ZoomCard {
-                        Row {
-                            Metric("总里程", "${total.km.km1()} km")
-                            Spacer(Modifier.size(22.dp))
-                            Metric("段数", "${total.count}")
-                            total.kwhPer100km(batteryKwh)?.let {
+                if (liveTrip != null) {
+                    item {
+                        Spacer(Modifier.height(12.dp))
+                        ZoomSection("进行中")
+                    }
+                    item {
+                        LiveTripCard(liveTrip, batteryKwh)
+                        Spacer(Modifier.height(8.dp))
+                        BasicText(
+                            "停车下电后自动结束，静止 ${TripStore.IDLE_MS / 60_000L} 分钟也会结束",
+                            style = ZoomType.caption.copy(color = c.text2),
+                        )
+                    }
+                }
+                if (trips.isNotEmpty()) {
+                    val total = trips.summarize()
+                    item {
+                        Spacer(Modifier.height(12.dp))
+                        ZoomCard {
+                            Row {
+                                Metric("总里程", "${total.km.km1()} km")
                                 Spacer(Modifier.size(22.dp))
-                                Metric("电耗", "${it.km1()} kWh/100km")
+                                Metric("段数", "${total.count}")
+                                total.kwhPer100km(batteryKwh)?.let {
+                                    Spacer(Modifier.size(22.dp))
+                                    Metric("电耗", "${it.km1()} kWh/100km")
+                                }
                             }
                         }
                     }
@@ -141,6 +160,31 @@ fun ReportScreen(
         }
     }
     if (how) ReportHowSheet(onDismiss = { how = false })
+}
+
+@Composable
+private fun LiveTripCard(trip: Trip, batteryKwh: Double) {
+    val c = ZoomTheme.colors
+    ZoomCard(padding = PaddingValues(14.dp, 12.dp)) {
+        BasicText(
+            "从 ${trip.dateText} 开始",
+            style = ZoomType.body.copy(color = c.text, fontWeight = FontWeight.SemiBold),
+        )
+        Spacer(Modifier.height(8.dp))
+        Row {
+            Metric("已开", "${trip.km.km1()} km")
+            Spacer(Modifier.size(20.dp))
+            Metric("用时", trip.durationText)
+            if (trip.socUsed > 0) {
+                Spacer(Modifier.size(20.dp))
+                Metric("电量", "-${trip.socUsed}%")
+            }
+            trip.kwhPer100km(batteryKwh)?.let {
+                Spacer(Modifier.size(20.dp))
+                Metric("百公里", "${it.km1()} kWh")
+            }
+        }
+    }
 }
 
 @Composable

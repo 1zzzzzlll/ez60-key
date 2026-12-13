@@ -56,6 +56,7 @@ import net.neet.zoom.core.designsystem.theme.ZoomType
 import net.neet.zoom.core.designsystem.theme.num
 import net.neet.zoom.core.model.CarFeatures
 import net.neet.zoom.core.model.ChargePlan
+import net.neet.zoom.core.model.Trip
 import net.neet.zoom.core.model.ValleyTemplates
 import net.neet.zoom.core.model.VehicleHealth
 import net.neet.zoom.core.model.VehicleSnapshot
@@ -81,6 +82,7 @@ fun EnergyScreen(
     onSavePlan: (ChargePlan) -> Unit = {},
     tripCount: Int = 0,
     tripKm: Double = 0.0,
+    liveTrip: Trip? = null,
     onPilePin: (String) -> Unit = {},
     onPileRemember: () -> Unit = {},
     onPilePhone: (String) -> Unit = {},
@@ -362,7 +364,11 @@ fun EnergyScreen(
             ZoomCard(padding = PaddingValues(12.dp)) {
                 ZoomListRow(
                     "行程记录",
-                    if (tripCount > 0) "$tripCount 段 · 共 ${tripKm.km1()} km" else "还没有采样到行程",
+                    when {
+                        liveTrip != null -> "进行中 ${liveTrip.km.km1()} km · 已记 $tripCount 段"
+                        tripCount > 0 -> "$tripCount 段 · 共 ${tripKm.km1()} km"
+                        else -> "还没有采样到行程"
+                    },
                     ZoomIcons.Route,
                     divider = false,
                     onClick = onTrips,

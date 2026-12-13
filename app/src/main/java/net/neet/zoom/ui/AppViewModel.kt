@@ -131,6 +131,8 @@ data class AppUiState(
     val chargePlan: ChargePlan = ChargePlan(),
     val customScenes: List<CustomScene> = emptyList(),
     val trips: List<Trip> = emptyList(),
+    /** 正在开的这一段；停车满静止阈值前会先挂在这里。 */
+    val liveTrip: Trip? = null,
     val reportNoteSeen: Boolean = false,
     val sign: SignUiState = SignUiState(),
     /** 品牌积分余额，没拉到过就是 null，界面不显示。 */
@@ -269,6 +271,11 @@ class AppViewModel @Inject constructor(
         viewModelScope.launch {
             tripStore.trips.collectLatest { list ->
                 _state.update { it.copy(trips = list) }
+            }
+        }
+        viewModelScope.launch {
+            tripStore.live.collectLatest { trip ->
+                _state.update { it.copy(liveTrip = trip) }
             }
         }
         viewModelScope.launch {
@@ -487,6 +494,8 @@ class AppViewModel @Inject constructor(
 
     fun onForeground() {
         engine.setUiForeground(true)
+        // 程序没跑的那段时间也要能把上一趟收掉，别等下一次轮询。
+        tripStore.closeIfIdle()
         sync.onForeground()
     }
 
@@ -1179,6 +1188,9 @@ class AppViewModel @Inject constructor(
     fun cancelScene() = scenes.cancel()
 
     fun refreshNow() = sync.refreshNow()
+
+    /** 打开行程/月报/能量页时补一次新鲜车况，停下的那一趟才能及时收段。 */
+    fun freshenTrips() = sync.freshenTrips()
 
     /**
      * 仅在进入 App 时发一次预唤醒，不放在单条控车前，避免每次操作多两次 RSA 往返。

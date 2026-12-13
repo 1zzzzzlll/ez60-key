@@ -58,6 +58,7 @@ internal class VehicleSync(
 
     /** 最近一次拉到车况的时刻。后台轮询常被系统掐网，界面上的车况可能是几十分钟前的。 */
     private var lastOkAt = 0L
+    private var lastTripNudgeAt = 0L
     private var foregroundAt = 0L
     private var shared: Deferred<Boolean>? = null
 
@@ -205,6 +206,28 @@ internal class VehicleSync(
         }
     }
 
+    /**
+     * 进入行程相关页面时用：车况可能还停在上一轮上传，主动捅一次再读，
+     * 刚停下的里程才能马上体现在行程里。两分钟内只捅一次，来回切页不折腾车机。
+     * MQTT 车型每次读就是实时请求，不需要捅。
+     */
+    fun freshenTrips() {
+        val session = state.value.session ?: return
+        if (session.token.isBlank() || session.carId.isBlank()) return
+        val now = System.currentTimeMillis()
+        if (now - lastTripNudgeAt < TRIP_NUDGE_COOLDOWN_MS) return
+        lastTripNudgeAt = now
+        scope.launch {
+            if (session.useMqttCondition) {
+                pull(ignoreHud = true, quiet = true)
+                return@launch
+            }
+            nudgeUpload()
+            delay(UPLOAD_SETTLE_MS)
+            pull(ignoreHud = true, quiet = true)
+        }
+    }
+
     /** 只把上传指令送到就返回，不等回执。 */
     private suspend fun nudgeUpload(): Boolean {
         val session = state.value.session ?: return false
@@ -262,7 +285,7 @@ internal class VehicleSync(
                 val v = state.value.vehicle
                 val widget = widgetSnapshot()
                 withContext(Dispatchers.IO) {
-                    tripStore.ingest(v.totalOdometer, v.socDsp)
+                    tripStore.ingest(v.totalOdometer, v.socDsp, v.vehicleSpeed, v.poweredOn)
                     pushWidgetSnapshot(appContext, widget)
                 }
                 true
@@ -327,6 +350,9 @@ internal class VehicleSync(
     companion object {
         /** 车端收到指令到真把车况传上来的大致时间，用来决定补读一次的时机。 */
         const val UPLOAD_SETTLE_MS = 8_000L
+
+        /** 进行程页触发主动上传的最小间隔。 */
+        private const val TRIP_NUDGE_COOLDOWN_MS = 120_000L
 
         private const val FG_POLL_MS = 30_000L
         private const val BG_POLL_MS = 60_000L

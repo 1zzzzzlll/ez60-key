@@ -347,37 +347,41 @@ fun ZoomRoot(
                                 onNewScene = { nav.go(Route.SceneEditor()) },
                                 onEditScene = { nav.go(Route.SceneEditor(it)) },
                             )
-                            Tab.Energy -> EnergyScreen(
-                                vehicle = app.vehicle,
-                                features = app.features,
-                                pile = app.pile,
-                                onTrips = { nav.go(Route.Trips) },
-                                onReport = { nav.go(Route.Report) },
-                                onToggleChargeReserve = appVm::toggleChargeReserve,
-                                onSaveChargeWindow = appVm::saveChargeWindow,
-                                onToggleBatteryHeat = appVm::toggleBatteryHeat,
-                                onSaveHeatTime = appVm::saveHeatTime,
-                                onUnlockGun = appVm::unlockChargingGun,
-                                plan = app.chargePlan,
-                                onSavePlan = appVm::saveChargePlan,
-                                tripCount = app.trips.size,
-                                tripKm = app.trips.sumOf { it.km },
-                                onPilePin = appVm::setPilePin,
-                                onPileRemember = appVm::setPileRemember,
-                                onPilePhone = appVm::setPilePhone,
-                                onPileAutoStart = appVm::togglePileAutoStart,
-                                onPileScan = {
-                                    val ok = blePermissions.all {
-                                        ContextCompat.checkSelfPermission(context, it) == PackageManager.PERMISSION_GRANTED
-                                    }
-                                    if (ok) appVm.scanPile() else {
-                                        pileScanPending.value = true
-                                        blePermissionLauncher.launch(blePermissions)
-                                    }
-                                },
-                                onPileBind = appVm::bindPile,
-                                onPileToggle = appVm::togglePileCharge,
-                            )
+                            Tab.Energy -> {
+                                LaunchedEffect(Unit) { appVm.freshenTrips() }
+                                EnergyScreen(
+                                    vehicle = app.vehicle,
+                                    features = app.features,
+                                    pile = app.pile,
+                                    onTrips = { nav.go(Route.Trips) },
+                                    onReport = { nav.go(Route.Report) },
+                                    onToggleChargeReserve = appVm::toggleChargeReserve,
+                                    onSaveChargeWindow = appVm::saveChargeWindow,
+                                    onToggleBatteryHeat = appVm::toggleBatteryHeat,
+                                    onSaveHeatTime = appVm::saveHeatTime,
+                                    onUnlockGun = appVm::unlockChargingGun,
+                                    plan = app.chargePlan,
+                                    onSavePlan = appVm::saveChargePlan,
+                                    tripCount = app.trips.size,
+                                    tripKm = app.trips.sumOf { it.km },
+                                    liveTrip = app.liveTrip,
+                                    onPilePin = appVm::setPilePin,
+                                    onPileRemember = appVm::setPileRemember,
+                                    onPilePhone = appVm::setPilePhone,
+                                    onPileAutoStart = appVm::togglePileAutoStart,
+                                    onPileScan = {
+                                        val ok = blePermissions.all {
+                                            ContextCompat.checkSelfPermission(context, it) == PackageManager.PERMISSION_GRANTED
+                                        }
+                                        if (ok) appVm.scanPile() else {
+                                            pileScanPending.value = true
+                                            blePermissionLauncher.launch(blePermissions)
+                                        }
+                                    },
+                                    onPileBind = appVm::bindPile,
+                                    onPileToggle = appVm::togglePileCharge,
+                                )
+                            }
                             Tab.Me -> {
                                 val manualVm: ManualViewModel = hiltViewModel()
                                 MeScreen(
@@ -515,12 +519,16 @@ fun ZoomRoot(
                             memberDayNotify = app.memberDayNotify,
                             onMemberDayNotify = appVm::setMemberDayNotify,
                         )
-                        Route.Trips -> TripsScreen(
-                            trips = app.trips,
-                            batteryKwh = app.chargePlan.batteryKwh,
-                            onBack = nav::back,
-                            onClear = appVm::clearTrips,
-                        )
+                        Route.Trips -> {
+                            LaunchedEffect(Unit) { appVm.freshenTrips() }
+                            TripsScreen(
+                                trips = app.trips,
+                                batteryKwh = app.chargePlan.batteryKwh,
+                                onBack = nav::back,
+                                onClear = appVm::clearTrips,
+                                liveTrip = app.liveTrip,
+                            )
+                        }
                         Route.Ota -> {
                             val otaVm: OtaViewModel = hiltViewModel()
                             val ota by otaVm.state.collectAsStateWithLifecycle()
@@ -533,13 +541,16 @@ fun ZoomRoot(
                             )
                         }
                         is Route.Pdf -> PdfScreen(r.path, r.title, nav::back)
-                        Route.Report -> ReportScreen(
-                            trips = app.trips,
-                            batteryKwh = app.chargePlan.batteryKwh,
-                            noteSeen = app.reportNoteSeen,
-                            onDismissNote = appVm::dismissReportNote,
-                            onBack = nav::back,
-                        )
+                        Route.Report -> {
+                            LaunchedEffect(Unit) { appVm.freshenTrips() }
+                            ReportScreen(
+                                trips = app.trips,
+                                batteryKwh = app.chargePlan.batteryKwh,
+                                noteSeen = app.reportNoteSeen,
+                                onDismissNote = appVm::dismissReportNote,
+                                onBack = nav::back,
+                            )
+                        }
                         Route.MemberDay -> {
                             val listVm: MemberDayListViewModel = hiltViewModel()
                             val list by listVm.state.collectAsStateWithLifecycle()
