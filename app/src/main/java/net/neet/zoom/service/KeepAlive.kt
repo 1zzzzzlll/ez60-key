@@ -4,6 +4,7 @@ import android.app.AlarmManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.os.Build
 import net.neet.zoom.core.common.Diag
 
 /**
@@ -35,12 +36,14 @@ object KeepAlive {
     private fun schedule(context: Context, delayMs: Long, why: String) {
         runCatching {
             val alarm = context.getSystemService(AlarmManager::class.java) ?: return
+            val whenMs = System.currentTimeMillis() + delayMs
             // 同一个 PendingIntent，后一次排程替换前一次，不会堆积。
-            alarm.setAndAllowWhileIdle(
-                AlarmManager.RTC_WAKEUP,
-                System.currentTimeMillis() + delayMs,
-                pending(context),
-            )
+            // 非精确闹钟在这台机器上会被推迟好几分钟，能用精确就用精确。
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || alarm.canScheduleExactAlarms()) {
+                alarm.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, whenMs, pending(context))
+            } else {
+                alarm.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, whenMs, pending(context))
+            }
             Diag.i("autokey", "keep-alive $why in ${delayMs / 1000}s")
         }.onFailure { Diag.w("autokey", "keep-alive schedule fail: ${it.javaClass.simpleName}") }
     }

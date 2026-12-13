@@ -27,6 +27,7 @@ import net.neet.zoom.core.auth.PointsRepository
 import net.neet.zoom.core.auth.SignInRepository
 import net.neet.zoom.core.auth.VehicleRepository
 import net.neet.zoom.core.blekey.BleLinkState
+import net.neet.zoom.core.bt.ConnectorState
 import net.neet.zoom.core.bt.PileAuth
 import net.neet.zoom.core.bt.PileState
 import net.neet.zoom.core.common.Diag
@@ -81,6 +82,7 @@ import net.neet.zoom.data.TripStore
 import net.neet.zoom.data.WashModeStore
 import net.neet.zoom.service.DigitalKeyEngine
 import net.neet.zoom.service.DigitalKeyService
+import net.neet.zoom.service.KeepAlive
 import net.neet.zoom.ui.manual.ManualWebHolder
 import net.neet.zoom.widget.WidgetSnapshot
 import net.neet.zoom.widget.pushWidgetSnapshot
@@ -343,7 +345,12 @@ class AppViewModel @Inject constructor(
             }
         }
         viewModelScope.launch {
-            pileAuth.state.collectLatest { pile -> _state.update { it.copy(pile = pile) } }
+            pileAuth.state.collect { pile ->
+                val wasCharging = _state.value.pile.connector == ConnectorState.CHARGING
+                _state.update { it.copy(pile = pile) }
+                // 桩刚启停成功：让车端立即上传一次车况再补读，页面上的充电数据不用等下一轮轮询。
+                if (wasCharging != (pile.connector == ConnectorState.CHARGING)) sync.settle()
+            }
         }
         viewModelScope.launch {
             pileAuth.notices.collect { toast(it) }
@@ -499,7 +506,11 @@ class AppViewModel @Inject constructor(
             toast("无感开闭锁已开启", ToastKind.Ok)
         } else {
             // 洗车/维修模式还开着的话，保活服务要留给它用。
-            if (!wash.enabled.value) appContext.stopService(DigitalKeyService.intent(appContext))
+            if (!wash.enabled.value) {
+                appContext.stopService(DigitalKeyService.intent(appContext))
+                // 服务没在跑时 stopService 不会触发 onDestroy，心跳得在这里撤掉。
+                KeepAlive.stop(appContext)
+            }
             engine.poke()
             toast("已关闭无感开闭锁")
         }

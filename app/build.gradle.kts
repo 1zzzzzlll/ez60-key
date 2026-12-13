@@ -15,8 +15,8 @@ android {
         applicationId = "net.neet.zoom"
         minSdk = 26
         targetSdk = 36
-        versionCode = 72
-        versionName = "0.2.12"
+        versionCode = 73
+        versionName = "0.2.13"
     }
     /**
      * 发布签名凭据放在 `keystore.properties`，私钥在仓库外面，两个都不进 git。

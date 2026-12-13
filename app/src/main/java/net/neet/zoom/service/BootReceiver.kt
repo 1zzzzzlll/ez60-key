@@ -32,12 +32,15 @@ class BootReceiver : BroadcastReceiver() {
             KeepAlive.ACTION -> Unit
             else -> return
         }
+        val keepAlive = intent.action == KeepAlive.ACTION
+        if (keepAlive) net.neet.zoom.core.common.Diag.i("autokey", "keep-alive wake")
         if ((!autoKey.enabled.value && !wash.enabled.value) || auth.session.value == null) {
             KeepAlive.stop(context)
             return
         }
         runCatching {
             ContextCompat.startForegroundService(context, DigitalKeyService.intent(context))
+            if (keepAlive) net.neet.zoom.core.common.Diag.i("autokey", "keep-alive start service ok")
         }.onFailure {
             // Android 12+ 偶发后台启动限制；服务会在下次打开 App 时再拉起。
             net.neet.zoom.core.common.Diag.w(

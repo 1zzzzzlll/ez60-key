@@ -35,6 +35,12 @@ class ZoomApp : Application() {
         if (entry.autoKey().enabled.value && entry.auth().session.value != null) {
             runCatching {
                 ContextCompat.startForegroundService(this, DigitalKeyService.intent(this))
+            }.onFailure {
+                // 被后台启动限制拦住时，由保活心跳稍后再拉起。
+                net.neet.zoom.core.common.Diag.w(
+                    "autokey",
+                    "app start service fail: ${it.javaClass.simpleName}",
+                )
             }
         }
     }
