@@ -392,6 +392,9 @@ class VehicleController @Inject constructor(
     suspend fun probeBle(urgent: Boolean = false, force: Boolean = false) =
         ble.probeNearby(urgent = urgent, force = force)
 
+    /** 诊断构建专用：地址过滤没扫到车时，再不带过滤扫一轮，记录车端广播的特征。 */
+    suspend fun probeNeighborhoodForDiag() = ble.scanNeighborhoodForDiag()
+
     fun setBleForeground(foreground: Boolean) = ble.setForeground(foreground)
 
     fun setBleAutoConnect(enabled: Boolean) = ble.setAutoConnect(enabled)

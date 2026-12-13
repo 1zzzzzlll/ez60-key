@@ -12,11 +12,15 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.os.Build
+import android.os.ParcelUuid
 import android.os.SystemClock
 import android.provider.Settings
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.security.MessageDigest
+import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -93,6 +97,13 @@ interface BleKeyGateway {
     fun setForeground(foreground: Boolean)
     fun setAutoConnect(enabled: Boolean)
     suspend fun probeNearby(urgent: Boolean = false, force: Boolean = false)
+
+    /**
+     * 诊断用：不带地址过滤扫一小会儿，只记录车端服务（fff5）广播的地址与连接属性。
+     * 用来分辨「车没在广播」「广播地址变了」「本机的地址过滤没生效」三种情况。
+     * 只有诊断构建会调用，正式包不跑。
+     */
+    suspend fun scanNeighborhoodForDiag(timeoutMs: Long = 2_500)
     fun disconnect()
     suspend fun sendRke(cmd: ControlCmd, discover: Boolean = false): Result<Unit>
 }
@@ -114,8 +125,54 @@ private val RKE_CODES: Map<String, Long> = mapOf(
 
 internal fun rkeCode(cmd: ControlCmd): Long? = cmd.ble?.let(RKE_CODES::get)
 
+/** 车端数字钥匙服务的 16 位 UUID。 */
+internal val CAR_SERVICE_UUID: UUID = UUID.fromString("0000fff5-0000-1000-8000-00805f9b34fb")
+
+/** 广播地址类型：0 公共、1 随机；Android 13 起才公开，拿不到时记 ?。 */
+internal fun addressTypeOf(device: BluetoothDevice): String =
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        runCatching { device.addressType.toString() }.getOrDefault("?")
+    } else {
+        "?"
+    }
+
+/** 邻域扫描看到的一台候选设备。 */
+internal data class AdvCandidate(val address: String, val rssi: Int)
+
+/**
+ * 同一地址只留信号最强的一条，按信号从强到弱排，最多取 [limit] 个。
+ * 车边按服务扫描会撞上别的车，先用信号排序、再用鉴权结果确认，见 [AndroidBleKeyGateway]。
+ */
+internal fun rankCandidates(items: List<AdvCandidate>, limit: Int): List<AdvCandidate> =
+    items.groupBy { it.address.uppercase() }
+        .map { (address, group) -> AdvCandidate(address, group.maxOf { it.rssi }) }
+        .sortedByDescending { it.rssi }
+        .take(limit)
+
 internal fun retryableHandshakeFailure(message: String): Boolean =
     message.contains("断开") || message.contains("超时") || message.contains("GATT")
+
+/**
+ * 这条指令没走蓝牙时，是哪一道门挡住的。返回 null 表示可以走蓝牙。
+ *
+ * 判定与 [shouldPreferBle] 是同一份：后者直接以它为真值，日志里写的
+ * 「为什么走云端」永远不会和实际选择对不上。
+ */
+internal fun bleBlockReason(
+    cmd: ControlCmd,
+    keyReady: Boolean,
+    offlineLeft: Int,
+    bluetoothEnabled: Boolean,
+    state: BleLinkState,
+    discover: Boolean = false,
+): String? = when {
+    rkeCode(cmd) == null -> "no-rke-code"
+    !keyReady -> "key-not-ready"
+    offlineLeft <= 0 -> "offline-quota-empty"
+    !bluetoothEnabled -> "bluetooth-off-or-no-permission"
+    !(state.nearCar || discover) -> "not-near-car"
+    else -> null
+}
 
 internal fun shouldPreferBle(
     cmd: ControlCmd,
@@ -124,11 +181,7 @@ internal fun shouldPreferBle(
     bluetoothEnabled: Boolean,
     state: BleLinkState,
     discover: Boolean = false,
-): Boolean = rkeCode(cmd) != null &&
-    keyReady &&
-    offlineLeft > 0 &&
-    bluetoothEnabled &&
-    (state.nearCar || discover)
+): Boolean = bleBlockReason(cmd, keyReady, offlineLeft, bluetoothEnabled, state, discover) == null
 
 internal fun scanThrottleDelayMs(
     recentStartsMs: List<Long>,
@@ -192,6 +245,16 @@ class AndroidBleKeyGateway @Inject constructor(
     private var lastSightedDevice: BluetoothDevice? = null
     private var lastSightedAt = 0L
 
+    /**
+     * 当前活链路连的是哪个地址。车端用可解析随机地址（RPA）广播时，
+     * 未配对的扫描端看到的地址不是钥匙里的 MAC，这里记下真正连上的那个地址，
+     * 免得后面每一条指令都以为没连上又重新扫一轮。
+     */
+    @Volatile
+    private var linkedAddress: String = ""
+
+    private fun linkedNow(): Boolean = linkedAddress.isNotBlank() && link.connectedTo(linkedAddress)
+
     private fun cachedMac(): String = sessions.current()?.carId.orEmpty()
         .takeIf(store::hasKeyMaterial)?.let(store::mac).orEmpty()
 
@@ -212,6 +275,7 @@ class AndroidBleKeyGateway @Inject constructor(
         }
         scope.launch {
             link.ready.collect { ready ->
+                if (!ready) linkedAddress = ""
                 if (ready && _keyMac.value.isNotBlank()) {
                     _state.value = BleLinkState.Connected
                 } else if (!ready && _state.value == BleLinkState.Connected) {
@@ -385,7 +449,7 @@ class AndroidBleKeyGateway @Inject constructor(
     }
 
     private suspend fun probeLocked(urgent: Boolean) {
-        if (link.connectedTo(_keyMac.value)) {
+        if (link.connectedTo(_keyMac.value) || linkedNow()) {
             _state.value = BleLinkState.Connected
             return
         }
@@ -412,9 +476,86 @@ class AndroidBleKeyGateway @Inject constructor(
         }
     }
 
+    /**
+     * 不带地址过滤的短扫描，只记录车端服务（fff5）或钥匙地址的广播。
+     * 车边扫不到时靠它区分：车根本没广播 / 广播的地址不是钥匙里那个 / 地址过滤没生效。
+     */
+    override suspend fun scanNeighborhoodForDiag(timeoutMs: Long) {
+        val adapter = try {
+            (context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager)?.adapter
+        } catch (_: SecurityException) {
+            null
+        } ?: return
+        if (runCatching { !adapter.isEnabled }.getOrDefault(true)) return
+        val scanner = adapter.bluetoothLeScanner ?: return
+        val target = _keyMac.value
+        val total = AtomicInteger()
+        // 地址 -> 每次收到的信号强度。每个地址只详细打一条，结束时汇总次数和信号范围。
+        val carriers = LinkedHashMap<String, MutableList<Int>>()
+        Diag.i("ble", "diag scan start target=${Diag.mac(target)} timeout=${timeoutMs}ms")
+        withTimeoutOrNull(timeoutMs) {
+            suspendCancellableCoroutine { cont ->
+                val cb = object : ScanCallback() {
+                    override fun onScanResult(callbackType: Int, result: ScanResult) {
+                        total.incrementAndGet()
+                        val uuids = result.scanRecord?.serviceUuids.orEmpty()
+                        val carSvc = uuids.any { it.uuid == CAR_SERVICE_UUID }
+                        val mine = target.isNotBlank() &&
+                            result.device.address.equals(target, ignoreCase = true)
+                        if (!carSvc && !mine) return
+                        val key = result.device.address.uppercase()
+                        val prev = carriers[key]
+                        if (prev != null) {
+                            prev.add(result.rssi)
+                            return
+                        }
+                        carriers[key] = mutableListOf(result.rssi)
+                        val services = uuids.joinToString(",") { it.uuid.toString() }
+                        val svcData = result.scanRecord?.serviceData?.keys
+                            .orEmpty().joinToString(",") { it.uuid.toString() }
+                        val mfr = result.scanRecord?.manufacturerSpecificData?.let { data ->
+                            (0 until data.size()).joinToString(",") { "0x%04X".format(data.keyAt(it)) }
+                        }.orEmpty()
+                        Diag.i(
+                            "ble",
+                            "diag adv addr=${Diag.mac(result.device.address)} mine=$mine carSvc=$carSvc " +
+                                "type=${addressTypeOf(result.device)} rssi=${result.rssi} " +
+                                "connectable=${result.isConnectable} services=[$services] " +
+                                "svcData=[$svcData] mfr=[$mfr]",
+                        )
+                    }
+
+                    override fun onScanFailed(errorCode: Int) {
+                        Diag.w("ble", "diag scan failed code=$errorCode")
+                        if (cont.isActive) cont.resume(Unit)
+                    }
+                }
+                val settings = ScanSettings.Builder()
+                    .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
+                    .build()
+                runCatching { scanner.startScan(null, settings, cb) }
+                    .onFailure {
+                        Diag.w(
+                            "ble",
+                            "diag scan start failed ${it.javaClass.simpleName}:${it.message.orEmpty()}",
+                        )
+                        if (cont.isActive) cont.resume(Unit)
+                    }
+                cont.invokeOnCancellation { runCatching { scanner.stopScan(cb) } }
+            }
+        }
+        val summary = carriers.entries.joinToString(" ") { (addr, rssis) ->
+            "${Diag.mac(addr)}x${rssis.size}(${rssis.min()}-${rssis.max()})"
+        }
+        Diag.i(
+            "ble",
+            "diag scan end total=$total carSvcOrMine=${carriers.values.sumOf { it.size }} $summary",
+        )
+    }
+
     /** 返回 null 表示已鉴权，否则是失败原因。 */
     private suspend fun handshake(mac: String): String? {
-        if (link.connectedTo(mac)) {
+        if (link.connectedTo(mac) || linkedNow()) {
             _state.value = BleLinkState.Connected
             return null
         }
@@ -425,10 +566,16 @@ class AndroidBleKeyGateway @Inject constructor(
             return "钥匙材料解密失败，请重新下载数字钥匙"
         }
         // 使用扫描返回的设备，保留 Wear OS 为广播地址识别出的 LE 地址类型。
-        val result = link.connect(mac, material, recentlySighted(mac))
+        val scanned = recentlySighted(mac)
+        Diag.i("ble", "handshake ${Diag.mac(mac)} fromScan=${scanned != null}")
+        val result = link.connect(mac, material, scanned)
         _state.value = if (result.isSuccess) BleLinkState.Connected else BleLinkState.Idle
-        if (result.isSuccess) Diag.i("ble", "handshake ok")
-        else Diag.w("ble", "handshake fail ${result.exceptionOrNull()?.message}")
+        if (result.isSuccess) {
+            linkedAddress = mac
+            Diag.i("ble", "handshake ok")
+        } else {
+            Diag.w("ble", "handshake fail ${result.exceptionOrNull()?.message}")
+        }
         return if (result.isSuccess) null else friendlyMessage(
             result.exceptionOrNull()?.message.orEmpty(),
             result.exceptionOrNull(),
@@ -453,6 +600,7 @@ class AndroidBleKeyGateway @Inject constructor(
 
     override fun disconnect() {
         link.close()
+        linkedAddress = ""
         _state.value = BleLinkState.Idle
     }
 
@@ -460,14 +608,20 @@ class AndroidBleKeyGateway @Inject constructor(
      * 通道选择看当前是否具备近车蓝牙条件（已发现或已连接、有钥匙、蓝牙开启、额度充足）。
      * 长按降级仍看 [rkeReady]（必须已经鉴权）。
      */
-    override fun canHandle(cmd: ControlCmd, discover: Boolean): Boolean = shouldPreferBle(
-        cmd = cmd,
-        keyReady = _keyReady.value,
-        offlineLeft = _offlineLeft.value,
-        bluetoothEnabled = isBluetoothEnabled(),
-        state = _state.value,
-        discover = discover,
-    )
+    override fun canHandle(cmd: ControlCmd, discover: Boolean): Boolean {
+        val keyReady = _keyReady.value
+        val offlineLeft = _offlineLeft.value
+        val bluetoothEnabled = isBluetoothEnabled()
+        val state = _state.value
+        val reason = bleBlockReason(cmd, keyReady, offlineLeft, bluetoothEnabled, state, discover)
+        // 走到云端时靠这一行说明是哪道门挡住的；走蓝牙时后面还有 rke 的日志。
+        Diag.i(
+            "ble",
+            "canHandle ${cmd.cloud} discover=$discover state=$state key=$keyReady " +
+                "offline=$offlineLeft bt=$bluetoothEnabled → ${reason ?: "ble"}",
+        )
+        return reason == null
+    }
 
     private fun isBluetoothEnabled(): Boolean = try {
         val manager = context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
@@ -489,11 +643,15 @@ class AndroidBleKeyGateway @Inject constructor(
             return Result.failure(IllegalStateException("蓝牙钥匙超过离线使用次数，请将手机联网后再使用"))
         }
         return io.withLock {
-            if (!discover && !link.connectedTo(_keyMac.value) && !_state.value.nearCar) {
+            if (!discover && !linkedNow() && !link.connectedTo(_keyMac.value) && !_state.value.nearCar) {
                 Diag.i("ble", "rke ${cmd.cloud} skip: state=${_state.value} not near car")
                 return@withLock Result.failure(IllegalStateException("当前不在近车蓝牙范围"))
             }
-            Diag.i("ble", "rke ${cmd.cloud} start state=${_state.value} ready=${link.ready.value}")
+            Diag.i(
+                "ble",
+                "rke ${cmd.cloud} start state=${_state.value} ready=${link.ready.value} " +
+                    "discover=$discover mac=${Diag.mac(_keyMac.value)}",
+            )
             val first = attemptRke(code)
             if (first.isSuccess) {
                 Diag.i("ble", "rke ${cmd.cloud} ok")
@@ -547,6 +705,7 @@ class AndroidBleKeyGateway @Inject constructor(
 
     private fun dropLink() {
         link.close()
+        linkedAddress = ""
         if (_state.value != BleLinkState.Unavailable) _state.value = BleLinkState.Idle
     }
 
@@ -578,12 +737,151 @@ class AndroidBleKeyGateway @Inject constructor(
                 is Outcome.Err -> return d.message
             }
         }
-        if (link.connectedTo(mac)) {
+        if (link.connectedTo(mac) || linkedNow()) {
             _state.value = BleLinkState.Connected
             return null
         }
-        if (recentlySighted(mac) == null) scanForCar(mac, urgent, scanTimeoutMs)?.let { return it }
+        if (recentlySighted(mac) == null) {
+            val miss = scanForCar(mac, urgent, scanTimeoutMs)
+            if (miss != null) {
+                // 车端用可解析随机地址（RPA）广播时，未配对的地址过滤永远命中不了；
+                // 改按服务 UUID 找候选、用鉴权结果确认是哪一辆，成功即建好安全通道。
+                if (bootstrapByService(mac)) return null
+                return miss
+            }
+        }
         return handshake(mac)
+    }
+
+    /**
+     * 按服务 UUID 扫车、逐个连上鉴权，第一个鉴权通过的就是本车。
+     *
+     * 车端的钥匙广播可能用可解析随机地址（RPA）：绑定的手机能把它解析回钥匙里的身份地址，
+     * 未配对的手表只能看到随机地址，按地址过滤永远扫不到。直接连随机地址仍可配对，
+     * 配对后车端会给出身份地址；个别系统仍解析不回时，这条按服务的路径可以一直用。
+     *
+     * 车边可能还有别的车用同一个服务 UUID，所以已配对的候选排在前面、最多试
+     * [BOOTSTRAP_MAX_TRIES] 台，以「本车钥匙鉴权成功」为准，不靠信号强弱认定。
+     */
+    private suspend fun bootstrapByService(carMac: String): Boolean {
+        val material = keyMaterial() ?: run {
+            Diag.w("ble", "bootstrap skip: 钥匙材料解密失败")
+            return false
+        }
+        val found = scanCandidatesByService(BOOTSTRAP_SCAN_MS)
+        if (found.isEmpty()) {
+            Diag.i("ble", "bootstrap no candidate for ${Diag.mac(carMac)}")
+            return false
+        }
+        found.forEach {
+            Diag.i("ble", "bootstrap candidate addr=${Diag.mac(it.first.address)} rssi=${it.second}")
+        }
+        var probed = false
+        for ((device, rssi) in found) {
+            if (!link.probeKeyService(device)) {
+                Diag.i("ble", "bootstrap skip addr=${Diag.mac(device.address)} rssi=$rssi 非数字钥匙服务")
+                continue
+            }
+            probed = true
+            Diag.i("ble", "bootstrap try addr=${Diag.mac(device.address)} rssi=$rssi")
+            val result = link.connect(
+                device.address,
+                material,
+                device,
+                bondTimeoutMs = BOOTSTRAP_BOND_MS,
+                connectTimeoutMs = BOOTSTRAP_CONNECT_MS,
+            )
+            if (result.isSuccess) {
+                linkedAddress = device.address
+                _state.value = BleLinkState.Connected
+                Diag.i("ble", "bootstrap ok addr=${Diag.mac(device.address)}")
+                return true
+            }
+            Diag.w(
+                "ble",
+                "bootstrap fail addr=${Diag.mac(device.address)} ${result.exceptionOrNull()?.message}",
+            )
+            dropLink()
+        }
+        // 有的车端要求先配对才允许连上，探测会全部失败。这时用信号最强的一台试一次配对，
+        // 不再对每台都弹配对码。
+        if (!probed && found.isNotEmpty()) {
+            val (device, rssi) = found.first()
+            Diag.i("ble", "bootstrap fallback pair addr=${Diag.mac(device.address)} rssi=$rssi")
+            val result = link.connect(
+                device.address,
+                material,
+                device,
+                bondTimeoutMs = BOOTSTRAP_BOND_MS,
+                connectTimeoutMs = BOOTSTRAP_CONNECT_MS,
+            )
+            if (result.isSuccess) {
+                linkedAddress = device.address
+                _state.value = BleLinkState.Connected
+                Diag.i("ble", "bootstrap ok addr=${Diag.mac(device.address)}")
+                return true
+            }
+            Diag.w(
+                "ble",
+                "bootstrap fallback fail addr=${Diag.mac(device.address)} ${result.exceptionOrNull()?.message}",
+            )
+            dropLink()
+        }
+        return false
+    }
+
+    /** 按车端服务 UUID 扫一小会儿，返回去重、按信号从强到弱、最多 [BOOTSTRAP_MAX_TRIES] 台。 */
+    private suspend fun scanCandidatesByService(timeoutMs: Long): List<Pair<BluetoothDevice, Int>> {
+        val adapter = try {
+            (context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager)?.adapter
+        } catch (_: SecurityException) {
+            null
+        } ?: return emptyList()
+        if (runCatching { !adapter.isEnabled }.getOrDefault(true)) return emptyList()
+        val scanner = adapter.bluetoothLeScanner ?: return emptyList()
+        val seen = LinkedHashMap<String, Pair<BluetoothDevice, Int>>()
+        withTimeoutOrNull(timeoutMs) {
+            suspendCancellableCoroutine { cont ->
+                val cb = object : ScanCallback() {
+                    override fun onScanResult(callbackType: Int, result: ScanResult) {
+                        if (!result.isConnectable) return
+                        val key = result.device.address.uppercase()
+                        val old = seen[key]
+                        if (old == null || result.rssi > old.second) {
+                            seen[key] = result.device to result.rssi
+                        }
+                    }
+
+                    override fun onScanFailed(errorCode: Int) {
+                        Diag.w("ble", "bootstrap scan failed code=$errorCode")
+                        if (cont.isActive) cont.resume(Unit)
+                    }
+                }
+                val filter = ScanFilter.Builder().setServiceUuid(ParcelUuid(CAR_SERVICE_UUID)).build()
+                val settings = ScanSettings.Builder()
+                    .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
+                    .build()
+                runCatching { scanner.startScan(listOf(filter), settings, cb) }
+                    .onFailure {
+                        Diag.w(
+                            "ble",
+                            "bootstrap scan start failed ${it.javaClass.simpleName}:${it.message.orEmpty()}",
+                        )
+                        if (cont.isActive) cont.resume(Unit)
+                    }
+                cont.invokeOnCancellation { runCatching { scanner.stopScan(cb) } }
+            }
+        }
+        val ranked = rankCandidates(
+            seen.values.map { AdvCandidate(it.first.address, it.second) },
+            BOOTSTRAP_MAX_TRIES,
+        )
+        val devices = ranked.mapNotNull { seen[it.address.uppercase()] }
+        // 已配对的排在前面：本车第一次按服务连过一次后就在这里，重连不会再弹配对。
+        val (bonded, fresh) = devices.partition { c ->
+            runCatching { c.first.bondState == BluetoothDevice.BOND_BONDED }.getOrDefault(false)
+        }
+        return (bonded + fresh).take(BOOTSTRAP_MAX_TRIES)
     }
 
     private fun recentlySighted(mac: String): BluetoothDevice? =
@@ -631,11 +929,11 @@ class AndroidBleKeyGateway @Inject constructor(
         }
         if (found == null) {
             _state.value = BleLinkState.Idle
-            Diag.w("ble", "scan ${if (urgent) "urgent" else "bg"} miss")
+            Diag.w("ble", "scan ${if (urgent) "urgent" else "bg"} miss addr=${Diag.mac(mac)}")
             return "附近没有车辆蓝牙"
         }
         rememberSighting(found)
-        Diag.i("ble", "scan ${if (urgent) "urgent" else "bg"} hit")
+        Diag.i("ble", "scan ${if (urgent) "urgent" else "bg"} hit addr=${Diag.mac(mac)}")
         return null
     }
 
@@ -849,7 +1147,7 @@ class AndroidBleKeyGateway @Inject constructor(
                     )
                     .build()
                 cancel?.set(cancelThis)
-                Diag.i("ble", "scan start mode=$mode timeout=${timeoutMs}ms")
+                Diag.i("ble", "scan start mode=$mode addr=${Diag.mac(mac)} timeout=${timeoutMs}ms")
                 runCatching { scanner.startScan(listOf(filter), settings, cb) }
                     .onFailure {
                         Diag.w("ble", "scan start failed mode=$mode ${it.javaClass.simpleName}:${it.message.orEmpty()}")
@@ -876,5 +1174,12 @@ class AndroidBleKeyGateway @Inject constructor(
         const val PROBE_DEBOUNCE_MS = 1_500L
         const val RECONNECT_SETTLE_MS = 650L
         const val REJECT_RESEND_MS = 500L
+
+        /** 未配对时按服务找车：扫描时长、最多试几台、单台的配对与连接超时。
+         *  配对可能是车端要求输入配对码，留足 60 秒给人读码并输入。 */
+        const val BOOTSTRAP_SCAN_MS = 2_500L
+        const val BOOTSTRAP_MAX_TRIES = 3
+        const val BOOTSTRAP_BOND_MS = 60_000L
+        const val BOOTSTRAP_CONNECT_MS = 8_000L
     }
 }

@@ -631,7 +631,7 @@ class WatchViewModel @Inject constructor(
                 _state.update { it.copy(auth = AuthPrompt.Sms(request, type)) }
                 sendRiskSms()
             }
-            else -> _state.update { it.copy(notice = friendlyMessage(err.message)) }
+            else -> _state.update { it.copy(notice = climateOfflineHint(request.cmd, friendlyMessage(err.message))) }
         }
     }
 
@@ -809,3 +809,16 @@ class WatchViewModel @Inject constructor(
         const val SMS_COOLDOWN_MS = 60_000L
     }
 }
+
+private val airCommands = setOf(ControlCmd.OpenAir, ControlCmd.CloseAir)
+
+/**
+ * 空调只有云端通道。手表联网默认经手机蓝牙转发，手机蓝牙关掉时空调就用不了，
+ * 而锁车这类蓝牙指令照常——失败原因要说到这一层，别让人以为是空调坏了。
+ */
+internal fun climateOfflineHint(cmd: ControlCmd, text: String): String =
+    if (cmd in airCommands && text.contains("暂时连不上")) {
+        "空调只能走云端，手表当前没有网络：打开手机蓝牙或连上 Wi-Fi 后重试"
+    } else {
+        text
+    }

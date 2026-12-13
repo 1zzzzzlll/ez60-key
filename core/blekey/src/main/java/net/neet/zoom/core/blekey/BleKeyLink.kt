@@ -16,6 +16,7 @@ import android.os.Build
 import android.os.SystemClock
 import dagger.hilt.android.qualifiers.ApplicationContext
 import net.neet.zoom.core.common.Diag
+import kotlin.coroutines.resume
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -25,6 +26,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
@@ -104,7 +106,13 @@ class BleKeyLink @Inject constructor(
     }
 
     /** 建链 + 鉴权。返回成功表示安全通道已建立，可以下发 RKE。 */
-    suspend fun connect(address: String, material: DkKeyMaterial, scannedDevice: BluetoothDevice? = null): Result<Unit> {
+    suspend fun connect(
+        address: String,
+        material: DkKeyMaterial,
+        scannedDevice: BluetoothDevice? = null,
+        bondTimeoutMs: Long = BOND_TIMEOUT_MS,
+        connectTimeoutMs: Long = CONNECT_TIMEOUT_MS,
+    ): Result<Unit> {
         if (!material.valid()) return Result.failure(IllegalStateException("钥匙材料不完整，需要重新下载"))
         if (connectedTo(address)) return Result.success(Unit)
         val adapter = runCatching {
@@ -117,7 +125,7 @@ class BleKeyLink @Inject constructor(
             ?: return Result.failure(IllegalStateException("蓝牙地址非法：$address"))
 
         // 未配对时先 createBond，配对完成后再 connectGatt。
-        if (device.bondState != BluetoothDevice.BOND_BONDED && !awaitBond(device)) {
+        if (device.bondState != BluetoothDevice.BOND_BONDED && !awaitBond(device, bondTimeoutMs)) {
             return Result.failure(IllegalStateException("车辆蓝牙配对未完成"))
         }
 
@@ -132,7 +140,8 @@ class BleKeyLink @Inject constructor(
         activeAttempt = attempt
         Diag.i(
             TAG,
-            "connect#$attempt begin bond=${device.bondState} transport=LE phy=1M",
+            "connect#$attempt begin bond=${device.bondState} transport=LE phy=1M " +
+                "fromScan=${scannedDevice != null} addrType=${addressTypeOf(device)}",
         )
         val created = runCatching {
             device.connectGatt(
@@ -152,7 +161,7 @@ class BleKeyLink @Inject constructor(
         Diag.i(TAG, "connect#$attempt issued gatt=${gattId(created)}")
         var completed = false
         val result = try {
-            withTimeoutOrNull(CONNECT_TIMEOUT_MS) { gate.await() }.also { completed = true }
+            withTimeoutOrNull(connectTimeoutMs) { gate.await() }.also { completed = true }
         } finally {
             authGate = null
             if (!completed) close("connect-cancelled")
@@ -173,6 +182,63 @@ class BleKeyLink @Inject constructor(
             Diag.i(TAG, "connect#$attempt ready elapsed=${elapsed(startedAt)}ms")
         }
         return result
+    }
+
+    /**
+     * 只连上核对服务结构，不配对、不鉴权：车端数字钥匙服务里必须有 fffd（写）和 fffe（通知）。
+     * 车边常有好几台用 fff5 的设备，先靠它确认是不是本车，再决定要不要发起配对，
+     * 免得对陌生车辆弹配对码。
+     */
+    suspend fun probeKeyService(device: BluetoothDevice, timeoutMs: Long = 6_000): Boolean {
+        val result = withTimeoutOrNull(timeoutMs) {
+            suspendCancellableCoroutine { cont ->
+                var gatt: BluetoothGatt? = null
+                fun finish(found: Boolean) {
+                    val g = gatt
+                    gatt = null
+                    if (g != null) {
+                        runCatching { g.disconnect() }
+                        runCatching { g.close() }
+                    }
+                    if (cont.isActive) cont.resume(found)
+                }
+                val cb = object : BluetoothGattCallback() {
+                    override fun onConnectionStateChange(g: BluetoothGatt, status: Int, newState: Int) {
+                        if (newState == BluetoothProfile.STATE_CONNECTED) {
+                            if (!runCatching { g.discoverServices() }.getOrDefault(false)) finish(false)
+                        } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
+                            finish(false)
+                        }
+                    }
+
+                    override fun onServicesDiscovered(g: BluetoothGatt, status: Int) {
+                        val service = runCatching { g.getService(SERVICE_UUID) }.getOrNull()
+                        val hasChars = service?.getCharacteristic(WRITE_UUID) != null &&
+                            service.getCharacteristic(NOTIFY_UUID) != null
+                        Diag.i(
+                            TAG,
+                            "probe ${Diag.mac(device.address)} status=$status keyService=$hasChars",
+                        )
+                        finish(hasChars)
+                    }
+                }
+                gatt = runCatching { device.connectGatt(context, false, cb, BluetoothDevice.TRANSPORT_LE) }
+                    .getOrNull()
+                if (gatt == null) {
+                    Diag.w(TAG, "probe ${Diag.mac(device.address)} connect failed")
+                    if (cont.isActive) cont.resume(false)
+                }
+                cont.invokeOnCancellation {
+                    val g = gatt
+                    gatt = null
+                    if (g != null) {
+                        runCatching { g.disconnect() }
+                        runCatching { g.close() }
+                    }
+                }
+            }
+        }
+        return result == true
     }
 
     /**
@@ -245,13 +311,26 @@ class BleKeyLink @Inject constructor(
         Diag.i(TAG, "link-down wait=${elapsed(startedAt)}ms down=$down")
     }
 
-    private suspend fun awaitBond(device: BluetoothDevice): Boolean {
+    private suspend fun awaitBond(device: BluetoothDevice, timeoutMs: Long): Boolean {
+        val before = runCatching { device.bondState }.getOrDefault(BluetoothDevice.BOND_NONE)
+        Diag.i(TAG, "bond begin state=$before addrType=${addressTypeOf(device)} timeout=${timeoutMs}ms")
         val gate = CompletableDeferred<Boolean>()
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(ctx: Context?, intent: Intent?) {
+                if (intent?.action != BluetoothDevice.ACTION_BOND_STATE_CHANGED) return
                 val target = intent?.getParcelableExtra<BluetoothDevice>(BluetoothDevice.EXTRA_DEVICE)
                 if (!target?.address.equals(device.address, ignoreCase = true)) return
-                when (target?.bondState) {
+                val state = intent.getIntExtra(BluetoothDevice.EXTRA_BOND_STATE, BluetoothDevice.BOND_NONE)
+                val previous = intent.getIntExtra(
+                    BluetoothDevice.EXTRA_PREVIOUS_BOND_STATE,
+                    BluetoothDevice.BOND_NONE,
+                )
+                // reason 是系统拒绝配对的原因码（例如超时、鉴权失败、远端取消），
+                // 「车辆蓝牙配对未完成」只有靠它才能说清是哪一种。
+                // 这个 extra 没有公开常量（只以系统 API 暴露），按系统写入的键名读取。
+                val reason = intent.getIntExtra(BOND_FAILURE_REASON_EXTRA, 0)
+                Diag.i(TAG, "bond change state=$state previous=$previous reason=$reason")
+                when (state) {
                     BluetoothDevice.BOND_BONDED -> gate.complete(true)
                     BluetoothDevice.BOND_NONE -> gate.complete(false)
                     else -> Unit
@@ -264,10 +343,20 @@ class BleKeyLink @Inject constructor(
             when (device.bondState) {
                 BluetoothDevice.BOND_BONDED -> true
                 else -> {
-                    if (device.bondState != BluetoothDevice.BOND_BONDING &&
-                        !runCatching { device.createBond() }.getOrDefault(false)
-                    ) return false
-                    withTimeoutOrNull(BOND_TIMEOUT_MS) { gate.await() } ?: false
+                    val bonding = device.bondState == BluetoothDevice.BOND_BONDING
+                    val created = if (bonding) Result.success(true) else runCatching { device.createBond() }
+                    Diag.i(
+                        TAG,
+                        "createBond bonding=$bonding accepted=${created.getOrDefault(false)} " +
+                            (created.exceptionOrNull()?.message?.let { "why=$it" } ?: ""),
+                    )
+                    if (!bonding && !created.getOrDefault(false)) return false
+                    val bonded = withTimeoutOrNull(timeoutMs) { gate.await() }
+                    if (bonded == null) {
+                        val now = runCatching { device.bondState }.getOrDefault(BluetoothDevice.BOND_NONE)
+                        Diag.w(TAG, "bond wait timeout ${timeoutMs}ms state=$now")
+                    }
+                    bonded ?: false
                 }
             }
         } finally {
@@ -543,6 +632,9 @@ class BleKeyLink @Inject constructor(
     }
 
     private fun consume(value: ByteArray) {
+        // 车端是鉴权握手的主叫方：通知开好之后一帧都收不到，和收到帧但鉴权失败
+        // 是两种完全不同的故障，日志里要能分开。
+        Diag.i(TAG, "rx ${value.size}B")
         val s = session ?: return
         val reaction = runCatching { s.onData(value) }.getOrElse {
             Diag.e(TAG, "解析车端数据失败", it)
@@ -572,6 +664,9 @@ class BleKeyLink @Inject constructor(
     private companion object {
         const val TAG = "BleKeyLink"
 
+        /** `BluetoothDevice.ACTION_BOND_STATE_CHANGED` 里的失败原因码，系统没有公开常量。 */
+        const val BOND_FAILURE_REASON_EXTRA = "android.bluetooth.device.extra.REASON"
+
         val SERVICE_UUID: UUID = UUID.fromString("0000fff5-0000-1000-8000-00805f9b34fb")
         val WRITE_UUID: UUID = UUID.fromString("0000fffd-0000-1000-8000-00805f9b34fb")
         val NOTIFY_UUID: UUID = UUID.fromString("0000fffe-0000-1000-8000-00805f9b34fb")
@@ -589,6 +684,9 @@ class BleKeyLink @Inject constructor(
         const val WRITE_GAP_MS = 100L
         const val RKE_DISCONNECTED = 101
     }
+
+    /** 地址类型：0 公共、1 随机；拿不到时记 ?。用扫描得到的设备连才不会连错地址类型。 */
+    private fun addressTypeOf(device: BluetoothDevice): String = net.neet.zoom.core.blekey.addressTypeOf(device)
 
     private fun gattId(g: BluetoothGatt): String =
         Integer.toHexString(System.identityHashCode(g))

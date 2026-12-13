@@ -28,6 +28,7 @@ import net.neet.zoom.core.model.ControlRequest
 import net.neet.zoom.core.model.HudState
 import net.neet.zoom.core.model.Session
 import net.neet.zoom.core.model.VehicleSnapshot
+import net.neet.zoom.wear.BuildConfig
 import net.neet.zoom.wear.data.WatchControlPrefs
 import net.neet.zoom.wear.data.controlProfile
 import net.neet.zoom.wear.ui.hasWatchBluetoothPermissions
@@ -75,10 +76,22 @@ class DefaultWatchControl @Inject constructor(
 
     override fun syncKey() = controller.syncBleKey()
 
-    override suspend fun ensureKey(): Outcome<String> = controller.downloadBleKey()
+    override suspend fun ensureKey(): Outcome<String> = controller.downloadBleKey().also { out ->
+        when (out) {
+            is Outcome.Ok -> Diag.i("ble", "ensureKey ok mac=${Diag.mac(out.value)}")
+            is Outcome.Err -> Diag.w("ble", "ensureKey err ${out.message}")
+        }
+    }
 
     override suspend fun probe() {
         controller.probeBle(urgent = true, force = true)
+        // 诊断构建：地址过滤扫空时再不带过滤扫一轮，分辨「车没广播」「广播地址变了」
+        // 「本机地址过滤失效」。正式包不跑这一轮。
+        if ((BuildConfig.DEBUG || BuildConfig.WEAR_DIAGNOSTICS) &&
+            controller.bleState.value == BleLinkState.Idle
+        ) {
+            controller.probeNeighborhoodForDiag()
+        }
     }
 
     override fun isBluetoothEnabled(): Boolean = try {
@@ -96,8 +109,12 @@ class DefaultWatchControl @Inject constructor(
                 profile != null && hasWatchBluetoothPermissions(context) && isBluetoothEnabled()
             ) {
                 // Tile 刚打开或钥匙尚在下载时，先等这一把钥匙就绪，再决定走哪条通道。
-                withTimeoutOrNull(5_000L) { ensureKey() }.let {
-                    if (it is Outcome.Err) Diag.w("ble", "watch manual key unavailable: ${it.message}")
+                val wait = withTimeoutOrNull(5_000L) { ensureKey() }
+                if (wait == null) {
+                    // 超时以前是静默的：日志里看不到这一条，只能看到随后走了云端。
+                    Diag.w("ble", "manual key wait timeout 5000ms")
+                } else if (wait is Outcome.Err) {
+                    Diag.w("ble", "watch manual key unavailable: ${wait.message}")
                 }
             }
             val result = send(request, profile, bleOnly)

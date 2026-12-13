@@ -4,6 +4,7 @@ import net.neet.zoom.core.model.ControlCmd
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class BleChannelPolicyTest {
@@ -75,6 +76,75 @@ class BleChannelPolicyTest {
             assertFalse(shouldPreferBle(ControlCmd.OpenAir, true, 10, true, state, discover = true))
             assertFalse(shouldPreferBle(ControlCmd.LockDoor, false, 10, true, state, discover = true))
         }
+    }
+
+    @Test
+    fun `蓝牙被挡住时给出挡在那一关的具体原因`() {
+        assertEquals(
+            "no-rke-code",
+            bleBlockReason(ControlCmd.OpenAir, true, 50, true, BleLinkState.Connected),
+        )
+        assertEquals(
+            "key-not-ready",
+            bleBlockReason(ControlCmd.LockDoor, false, 50, true, BleLinkState.Connected),
+        )
+        assertEquals(
+            "offline-quota-empty",
+            bleBlockReason(ControlCmd.LockDoor, true, 0, true, BleLinkState.Connected),
+        )
+        assertEquals(
+            "bluetooth-off-or-no-permission",
+            bleBlockReason(ControlCmd.LockDoor, true, 50, false, BleLinkState.Connected),
+        )
+        assertEquals(
+            "not-near-car",
+            bleBlockReason(ControlCmd.LockDoor, true, 50, true, BleLinkState.Idle),
+        )
+        assertNull(bleBlockReason(ControlCmd.LockDoor, true, 50, true, BleLinkState.Nearby))
+        assertNull(bleBlockReason(ControlCmd.LockDoor, true, 50, true, BleLinkState.Idle, discover = true))
+    }
+
+    @Test
+    fun `原因判定与优先走蓝牙的判定在所有组合上一致`() {
+        val states = BleLinkState.entries
+        val cmds = listOf(ControlCmd.LockDoor, ControlCmd.UnLockDoor, ControlCmd.OpenAir)
+        for (cmd in cmds) {
+            for (state in states) {
+                for (keyReady in listOf(true, false)) {
+                    for (offline in listOf(0, 50)) {
+                        for (bt in listOf(true, false)) {
+                            for (discover in listOf(true, false)) {
+                                val reason = bleBlockReason(cmd, keyReady, offline, bt, state, discover)
+                                assertEquals(
+                                    reason == null,
+                                    shouldPreferBle(cmd, keyReady, offline, bt, state, discover),
+                                    "cmd=$cmd state=$state key=$keyReady offline=$offline bt=$bt discover=$discover",
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `候选设备按地址去重取最强信号 从强到弱排序并限量`() {
+        val list = listOf(
+            AdvCandidate("AA:BB:CC:DD:EE:01", -90),
+            AdvCandidate("aa:bb:cc:dd:ee:01", -80),
+            AdvCandidate("AA:BB:CC:DD:EE:02", -70),
+            AdvCandidate("AA:BB:CC:DD:EE:03", -85),
+            AdvCandidate("AA:BB:CC:DD:EE:04", -60),
+        )
+        val ranked = rankCandidates(list, limit = 3)
+        assertEquals(3, ranked.size)
+        assertEquals(
+            listOf("AA:BB:CC:DD:EE:04", "AA:BB:CC:DD:EE:02", "AA:BB:CC:DD:EE:01"),
+            ranked.map { it.address },
+        )
+        assertEquals(-80, ranked[2].rssi)
+        assertTrue(rankCandidates(emptyList(), limit = 3).isEmpty())
     }
 
     @Test
