@@ -494,8 +494,7 @@ class AppViewModel @Inject constructor(
 
     fun onForeground() {
         engine.setUiForeground(true)
-        // 程序没跑的那段时间也要能把上一趟收掉，别等下一次轮询。
-        tripStore.closeIfIdle()
+        tripStore.refreshLive()
         sync.onForeground()
     }
 

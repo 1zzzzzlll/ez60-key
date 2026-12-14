@@ -11,7 +11,6 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
 import net.neet.zoom.core.common.Diag
 import net.neet.zoom.core.common.Outcome
-import net.neet.zoom.core.model.EngineReading
 import net.neet.zoom.core.model.HealthFault
 import net.neet.zoom.core.model.HealthFlag
 import net.neet.zoom.core.model.IovSignals
@@ -171,7 +170,9 @@ class VehicleRepository @Inject constructor(
             .toFloatOrNull()?.toInt()
             ?: -1
         val fuelLeftover = d.deepDouble("fuelLeftover")
-        val soc = d.deepInt("socDsp", default = d.str("soc").toFloatOrNull()?.toInt() ?: 0)
+        val soc = d.readReportedSoc()
+        val powerStatus = d.deepInt("powerStatusFeedBack", "BCM_PowerStatusFeedback", default = -1)
+        val accStatus = d.deepInt("accStatus", default = -1)
         val wheelRaw = d.deepStr("steeringWheelHeating", "wheelHeat")
         val wheelOn = when (wheelRaw) {
             "0" -> 1
@@ -231,7 +232,13 @@ class VehicleRepository @Inject constructor(
             d.deepInt("rightRearDoor", "rightBackDoor"),
         ).any { it == IovSignals.Door.OPEN }
         return VehicleSnapshot(
-            socDsp = soc,
+            socDsp = soc ?: 0,
+            reportedSoc = soc,
+            reportedPoweredOn = when {
+                powerStatus in 2..3 || accStatus == 1 -> true
+                powerStatus >= 0 || accStatus == 0 -> false
+                else -> null
+            },
             remainedPowerMile = remain,
             remainedOilMile = oilMile,
             remainingFuel = remainingFuel,
@@ -257,9 +264,9 @@ class VehicleRepository @Inject constructor(
                 .ifBlank { d.obj("air")?.str("temperature").orEmpty() },
             vehicleTemperature = d.deepStr("vehicleTemperature", "insideTemp"),
             frontReqWindLevel = frontWind,
-            powerStatusFeedBack = d.deepInt("powerStatusFeedBack", "BCM_PowerStatusFeedback"),
+            powerStatusFeedBack = powerStatus.coerceAtLeast(0),
             vehicleSpeed = d.deepDouble("vehicleSpeed", "speed"),
-            accStatus = d.deepInt("accStatus"),
+            accStatus = accStatus.coerceAtLeast(0),
             airConditioningHairRatings = hairRatings,
             airConditioningHairDirection = d.deepInt("airConditioningHairDirection"),
             frontDefrosterSwitch = d.deepInt("frontDefrosterSwitch", "frontDefrostStatus"),
@@ -489,22 +496,7 @@ class VehicleRepository @Inject constructor(
             totalCurrent = flatTotalCurr ?: gbPackVolt?.second ?: 0.0,
             auxVolt = d.deepDouble("batteryVoltage"),
         )
-        val engine = if (hasFuel) {
-            val rpm = d.deepStr("engineSpeed").toFloatOrNull()?.toInt() ?: 0
-            val running = d.deepInt("engineStatus") == 1 || rpm > 0
-            val runKm = d.deepStr("engineRunMileage").toFloatOrNull()?.toInt() ?: 0
-            val waterTemp = d.deepStr("engineWaterTemp").toDoubleOrNull()
-            val fuel100 = d.deepStr("fuelConsumption100km").toDoubleOrNull() ?: 0.0
-            EngineReading(
-                running = running,
-                rpm = rpm,
-                runMileageKm = runKm,
-                waterTempC = waterTemp,
-                fuelPer100Km = fuel100,
-            ).takeIf { it.hasData }
-        } else {
-            null
-        }
+        val engine = if (hasFuel) d.readRangeExtender() else null
         val level = d.deepStr("maxAlarmLevel").toIntOrNull()
             ?: gbAlarm?.maxLevel
             ?: VehicleHealth.INVALID

@@ -62,7 +62,7 @@ fun TripsScreen(
                         LiveTripCard(liveTrip, batteryKwh)
                         Spacer(Modifier.height(8.dp))
                         BasicText(
-                            "停车下电后自动结束，静止 ${TripStore.IDLE_MS / 60_000L} 分钟也会结束",
+                            "停车下电后等车况补齐再结束，静止 ${TripStore.IDLE_MS / 60_000L} 分钟也会结束",
                             style = ZoomType.caption.copy(color = c.text2),
                         )
                     }

@@ -8,10 +8,7 @@ import kotlin.math.roundToInt
 /**
  * 一段行程。
  *
- * 判定完全靠**总里程变化**：车况里没有车速字段，
- * `totalOdometer` 涨了就说明这段时间在开。这也意味着采样只在 App 拉车况时发生，
- * 后台不常驻、不申请后台定位（那是官方 App 的做法，不是这个 App 的取舍）。
- * 所以行程记录必然是不完整的，界面上要说清楚。
+ * 用 App 读取到的总里程、车速和电量推算；缺少起点或终点附近的车况时会有误差。
  */
 data class Trip(
     val startAt: Long,
@@ -25,7 +22,7 @@ data class Trip(
 
     val minutes: Long get() = ((endAt - startAt) / 60_000L).coerceAtLeast(0L)
 
-    /** 掉了多少个百分点。充电中的段会是负数，这种段不入库。 */
+    /** 净掉电的百分点；增程器发电等情况可能使结束电量高于起点。 */
     val socUsed: Int get() = startSoc - endSoc
 
     val dateText: String

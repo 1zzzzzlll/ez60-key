@@ -95,10 +95,10 @@ internal fun ReportHowSheet(onDismiss: () -> Unit) {
             HowItem(
                 ZoomIcons.Odo,
                 "总里程变多，就算在开车",
-                "两次读数之间总里程增加、或者车速不为零，就算一段行程；下电或连续 $idleMin 分钟没变化，这段结束。不到 ${TripStore.MIN_KM} km 的挪车不计。",
+                "总里程增加或车速不为零时开始记录。下电后稍等车况补齐；连续 $idleMin 分钟没移动也会结束。不到 ${TripStore.MIN_KM} km 的挪车不计。",
             )
             HowItem(ZoomIcons.Eye, "没打开 App 的时候不记", "zoom 不在后台常驻，也不用定位。几趟之间都没打开过 App，就会合成一段；很久没打开，可能整段漏掉。")
-            HowItem(ZoomIcons.Batt, "电耗是估算的", "按掉电百分比乘以你在能量页填的电池容量估算，充电的时段不算。")
+            HowItem(ZoomIcons.Batt, "电耗是估算的", "用出发和停车时采到的电量算掉电，再乘以你填的电池容量；采样不完整时会有误差，插枪后的电量不算。")
             HowItem(ZoomIcons.Shield, "数据只存在这台手机", "卸载或清除数据后会清空，换手机不会同步。", divider = false)
         }
         Spacer(Modifier.height(14.dp))

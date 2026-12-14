@@ -122,10 +122,10 @@ data class PackReading(
 data class EngineReading(
     val running: Boolean = false,
     val rpm: Int = 0,
-    val runMileageKm: Int = 0,
+    val runMileageKm: Double = 0.0,
     val waterTempC: Double? = null,
     val fuelPer100Km: Double = 0.0,
 ) {
     val hasData: Boolean
-        get() = running || rpm > 0 || runMileageKm > 0 || waterTempC != null || fuelPer100Km > 0.0
+        get() = running || rpm > 0 || runMileageKm > 0.0 || waterTempC != null || fuelPer100Km > 0.0
 }

@@ -265,6 +265,7 @@ internal class VehicleSync(
         }
         return when (r) {
             is Outcome.Ok -> {
+                if (state.value.session?.carId != session.carId) return false
                 lastPullErr = null
                 val now = System.currentTimeMillis()
                 val gap = if (lastOkAt == 0L) Long.MAX_VALUE else now - lastOkAt
@@ -282,10 +283,18 @@ internal class VehicleSync(
                 alertStore.ingest(before, state.value.vehicle, gap).firstOrNull()?.let { toast(it.title) }
                 // 行程与小组件都要落盘。scope 跑在主线程，
                 // 每 30 秒在主线程写两次 SharedPreferences 会让界面偶发一顿。
-                val v = state.value.vehicle
+                val v = r.value
                 val widget = widgetSnapshot()
                 withContext(Dispatchers.IO) {
-                    tripStore.ingest(v.totalOdometer, v.socDsp, v.vehicleSpeed, v.poweredOn)
+                    tripStore.ingest(
+                        carId = session.carId,
+                        odometerRaw = v.totalOdometer,
+                        soc = v.reportedSoc,
+                        speed = v.vehicleSpeed,
+                        powered = v.reportedPoweredOn,
+                        pluggedIn = v.gunConnected || v.charging,
+                        now = now,
+                    )
                     pushWidgetSnapshot(appContext, widget)
                 }
                 true

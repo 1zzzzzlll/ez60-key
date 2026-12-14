@@ -555,7 +555,7 @@ private fun HealthSheet(h: VehicleHealth) {
                 var rowIdx = 0
                 HealthRow("运行状态", if (e.running) "运行中" else "已停机", divider = rowIdx++ > 0)
                 if (e.rpm > 0) HealthRow("转速", "${e.rpm} rpm", divider = rowIdx++ > 0)
-                if (e.runMileageKm > 0) HealthRow("累计运行里程", "${e.runMileageKm} km", divider = rowIdx++ > 0)
+                if (e.runMileageKm > 0.0) HealthRow("累计运行里程", "${formatCompact(e.runMileageKm)} km", divider = rowIdx++ > 0)
                 e.waterTempC?.let { HealthRow("冷却液水温", "${formatCompact(it)} ℃", divider = rowIdx++ > 0) }
                 if (e.fuelPer100Km > 0.0) HealthRow("综合油耗", "${formatCompact(e.fuelPer100Km)} L/100km", divider = rowIdx > 0)
             }

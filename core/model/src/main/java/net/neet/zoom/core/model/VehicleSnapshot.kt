@@ -106,6 +106,10 @@ data class VehicleSnapshot(
     val health: VehicleHealth = VehicleHealth(),
     val syncedAt: String = "尚未同步",
     val stale: Boolean = true,
+    /** 真实上报的仪表电量；缺失时不能把首页的默认 0% 当成行程端点。 */
+    val reportedSoc: Int? = null,
+    /** 车况没上报电源状态时，行程不能把它当成已经下电。 */
+    val reportedPoweredOn: Boolean? = null,
 ) {
     /**
      * 门锁状态：0=LOCKED，1=UNLOCKED，主驾锁 == 1 时视为未锁。
