@@ -1,0 +1,11 @@
+{
+  "name": "entry",
+  "version": "1.0.0",
+  "description": "zoom. phone client",
+  "main": "",
+  "author": "",
+  "license": "",
+  "dependencies": {
+    "zoomcore": "file:../zoomcore"
+  }
+}

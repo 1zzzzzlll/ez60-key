@@ -1,0 +1,20 @@
+{
+  "string": [
+    {
+      "name": "module_desc",
+      "value": "EZ-60 companion"
+    },
+    {
+      "name": "EntryAbility_desc",
+      "value": "zoom. EZ-60 companion"
+    },
+    {
+      "name": "EntryAbility_label",
+      "value": "zoom."
+    },
+    {
+      "name": "ble_reason",
+      "value": "用于近车蓝牙数字钥匙控车"
+    }
+  ]
+}
