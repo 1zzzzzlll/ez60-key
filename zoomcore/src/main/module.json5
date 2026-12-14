@@ -1,0 +1,12 @@
+{
+  "module": {
+    "name": "zoomcore",
+    "type": "har",
+    "deviceTypes": [
+      "default",
+      "tablet",
+      "phone",
+      "wearable"
+    ]
+  }
+}

@@ -1,0 +1,9 @@
+{
+  "name": "zoomcore",
+  "version": "1.0.0",
+  "description": "Shared EZ-60 companion core for HarmonyOS",
+  "main": "./src/main/ets/Index.ets",
+  "author": "",
+  "license": "GPL-3.0",
+  "dependencies": {}
+}

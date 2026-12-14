@@ -1,0 +1,11 @@
+{
+  "name": "wearable",
+  "version": "1.0.0",
+  "description": "zoom. watch client",
+  "main": "",
+  "author": "",
+  "license": "",
+  "dependencies": {
+    "zoomcore": "file:../zoomcore"
+  }
+}

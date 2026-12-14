@@ -1,0 +1,17 @@
+.hvigor/
+**/oh_modules/
+oh_modules/
+**/build/
+build/
+**/.preview/
+.preview/
+**/.cxx/
+**/BuildProfile.ets
+BuildProfile.ets
+local.properties
+.idea/
+*.hprof
+*.p7b
+*.p12
+*.cer
+*.csr

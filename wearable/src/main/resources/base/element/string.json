@@ -1,0 +1,16 @@
+{
+  "string": [
+    {
+      "name": "module_desc",
+      "value": "EZ-60 watch companion"
+    },
+    {
+      "name": "EntryAbility_desc",
+      "value": "zoom. watch"
+    },
+    {
+      "name": "EntryAbility_label",
+      "value": "zoom."
+    }
+  ]
+}

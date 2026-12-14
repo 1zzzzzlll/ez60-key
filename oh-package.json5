@@ -1,0 +1,8 @@
+{
+  "modelVersion": "5.0.2",
+  "name": "ez60-key-harmony-watch",
+  "version": "1.0.0",
+  "description": "EZ-60 third-party companion app for HarmonyOS Wearable",
+  "dependencies": {},
+  "devDependencies": {}
+}
