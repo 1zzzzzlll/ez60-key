@@ -91,6 +91,11 @@ interface BleKeyGateway {
     suspend fun downloadKey(): Outcome<String>
     suspend fun connect(): Outcome<Unit>
     fun setForeground(foreground: Boolean)
+    /**
+     * 把蓝牙通道整体让出来（悦马星空在前台时）：立即断开链路、停掉常驻扫描，
+     * 让路期间不再扫描、握手、下发，直到 [on] 为假。
+     */
+    fun setYield(on: Boolean)
     suspend fun probeNearby(urgent: Boolean = false, force: Boolean = false)
     /**
      * 无感开闭锁的常驻近场监视：按车钥匙 MAC 注册一个**持续**的低功耗 BLE 扫描，
@@ -186,6 +191,10 @@ class AndroidBleKeyGateway @Inject constructor(
 
     @Volatile
     private var presenceWatch = false
+
+    /** 悦马星空在前台：链路已断、扫描已停，直到解除前不再碰车端蓝牙。 */
+    @Volatile
+    private var yielded = false
 
     /** 走动或亮屏时用快速搜索，否则用最省电的搜索。 */
     private val _watchFast = MutableStateFlow(false)
@@ -355,6 +364,23 @@ class AndroidBleKeyGateway @Inject constructor(
         }
     }
 
+    override fun setYield(on: Boolean) {
+        if (yielded == on) return
+        yielded = on
+        Diag.i("ble", "yield=$on watch=$presenceWatch state=${_state.value}")
+        if (on) {
+            // 先置位再拆链路：link.ready 掉线会触发 scheduleReprobe，probeNearby 看到位已让路就直接返回。
+            watchJob?.cancel()
+            watchJob = null
+            cancelBgScan?.invoke()
+            disconnect()
+        } else {
+            // 常驻监视的开关没变，setPresenceWatch 会直接返回，得手动把循环拉回来。
+            if (presenceWatch) startWatch()
+            scope.launch { probeNearby(urgent = isForeground, force = true) }
+        }
+    }
+
     override fun setPresenceWatch(on: Boolean, fast: Boolean) {
         val modeChanged = fast != _watchFast.value
         if (modeChanged) {
@@ -366,6 +392,8 @@ class AndroidBleKeyGateway @Inject constructor(
         val wasOn = presenceWatch
         presenceWatch = on
         if (on) {
+            // 让路期间只记下开关，不拉循环；解除让路时 setYield 会把它拉起来。
+            if (yielded) return
             startWatch()
             if (!wasOn) Diag.i("ble", "presence watch on")
         } else {
@@ -488,6 +516,7 @@ class AndroidBleKeyGateway @Inject constructor(
     }
 
     override suspend fun probeNearby(urgent: Boolean, force: Boolean) {
+        if (yielded) return
         if (force && urgent) {
             cancelBgScan?.invoke()
         }
@@ -682,6 +711,7 @@ class AndroidBleKeyGateway @Inject constructor(
         urgent: Boolean,
         scanTimeoutMs: Long = if (urgent) SCAN_URGENT_MS else SCAN_BACKGROUND_MS,
     ): String? {
+        if (yielded) return "正在为其他应用让出蓝牙"
         val mac = macHint.ifBlank {
             when (val d = downloadKey()) {
                 is Outcome.Ok -> d.value

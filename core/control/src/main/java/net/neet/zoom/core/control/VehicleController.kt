@@ -375,6 +375,8 @@ class VehicleController @Inject constructor(
 
     fun setBlePresenceWatch(on: Boolean, fast: Boolean = false) = ble.setPresenceWatch(on, fast)
 
+    fun setBleYield(on: Boolean) = ble.setYield(on)
+
     val bleKeyReady: StateFlow<Boolean> = ble.keyReady
     val bleKeyMac: StateFlow<String> = ble.keyMac
     val bleOfflineLeft: StateFlow<Int> = ble.offlineLeft

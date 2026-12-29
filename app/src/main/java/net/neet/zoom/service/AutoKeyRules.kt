@@ -14,11 +14,16 @@ sealed interface AutoKeyAction {
 /** 手机相对车辆的远近，由已连接链路的 RSSI 推出。 */
 enum class Proximity { UNKNOWN, NEAR, FAR }
 
+/** 链路通断边沿到来时该做什么：启动一个动作、只取消进行中的动作，或什么都不做。 */
+enum class LinkEdgeAction { None, Approach, WalkAway, CancelUnlock, CancelWalkAway }
+
 /**
  * 无感开闭锁的纯判定逻辑：不碰 Android、不看时钟，方便单测。
  * 调用方负责「进入 Connected 边沿」「走远 10 秒」等时序。
  */
 class AutoKeyRules(private val unlockRssi: Int = -70, private val walkAwayRssi: Int = -86) {
+
+    private var linkConnected = false
 
     /**
      * 靠近解锁待命。解锁成功后置 false，走远处理完恢复。
@@ -81,6 +86,21 @@ class AutoKeyRules(private val unlockRssi: Int = -70, private val walkAwayRssi: 
 
     fun decidedWalkAway() {
         armedUnlock = true
+    }
+
+    /**
+     * 链路通断的边沿决策。[yielding] 为真表示这次断开是为悦马星空主动让路——
+     * 人还在车边，绝不能当成走远去锁车。
+     */
+    fun onLinkState(connected: Boolean, autoEnabled: Boolean, yielding: Boolean): LinkEdgeAction {
+        val was = linkConnected
+        linkConnected = connected
+        if (connected == was) return LinkEdgeAction.None
+        if (connected) {
+            return if (autoEnabled && !yielding) LinkEdgeAction.Approach else LinkEdgeAction.CancelWalkAway
+        }
+        if (autoEnabled && !yielding) return LinkEdgeAction.WalkAway
+        return LinkEdgeAction.CancelUnlock
     }
 
     private companion object {

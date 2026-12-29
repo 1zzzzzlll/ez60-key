@@ -54,9 +54,13 @@ import net.neet.zoom.core.model.ControlRequest
 import net.neet.zoom.core.model.VehicleSnapshot
 import net.neet.zoom.data.AppearanceStore
 import net.neet.zoom.data.AutoKeyStore
+import net.neet.zoom.data.UsageAccess
 import net.neet.zoom.data.WashModeStore
 
 private const val TAG = "autokey"
+
+/** 悦马星空的包名，与数字钥匙服务的 appId 一致。 */
+private const val YUEMA_PKG = "com.cma.yuemaxk"
 
 /**
  * 数字钥匙的进程级引擎：探测循环、无感开闭锁状态机，以及洗车/维修模式的保持解锁。
@@ -111,9 +115,16 @@ class DigitalKeyEngine @Inject constructor(
     @Volatile
     private var uiForeground = false
 
+    /** 正在为悦马星空让出蓝牙；此时链路是我们主动断的，不能当成走远。 */
+    @Volatile
+    private var yielding = false
+
+    private val yieldRules = YieldRules(YUEMA_PKG)
+
     init {
         scope.launch { probeLoop() }
         scope.launch { autoWatch() }
+        scope.launch { yieldWatch() }
         scope.launch {
             // 蓝牙常驻扫描只在「开关开着 且 离车不远 且 已登录」时运行；定位不可用时 LocationGate 回退为近车。
             // 走动或亮屏时用快速搜索，站在车边才收得到信号的车也能及时被发现；静止时回到省电搜索。
@@ -237,26 +248,55 @@ class DigitalKeyEngine @Inject constructor(
 
     private suspend fun autoWatch() {
         coroutineScope {
-            var prev = controller.bleState.value
             controller.bleState.collect { state ->
-                val wasConnected = prev == BleLinkState.Connected
-                val auto = autoKey.enabled.value
-                if (state == BleLinkState.Connected && !wasConnected) {
-                    walkAwayJob?.cancel()
-                    if (auto) {
+                when (rules.onLinkState(state == BleLinkState.Connected, autoKey.enabled.value, yielding)) {
+                    LinkEdgeAction.Approach -> {
+                        walkAwayJob?.cancel()
                         unlockJob?.cancel()
                         unlockJob = launch { attemptUnlock() }
                     }
-                } else if (wasConnected && state != BleLinkState.Connected) {
-                    unlockJob?.cancel()
-                    if (auto) {
+                    // 让路是我们自己断的链，人还在车边；这时按走远去锁车，用户在悦马星空里就看到车门被锁上。
+                    LinkEdgeAction.WalkAway -> {
+                        unlockJob?.cancel()
                         walkAwayJob?.cancel()
                         walkAwayJob = launch { walkAwayThenLock() }
                     }
+                    LinkEdgeAction.CancelUnlock -> unlockJob?.cancel()
+                    LinkEdgeAction.CancelWalkAway -> walkAwayJob?.cancel()
+                    LinkEdgeAction.None -> Unit
                 }
-                prev = state
             }
         }
+    }
+
+    /**
+     * 悦马星空切到前台就把蓝牙让出来，它退到后台再恢复。
+     *
+     * 只有 Zoom 自己在后台时才需要查：Zoom 在前台时另一个应用不可能同时在前台。
+     * 没有使用情况访问权限时事件列表永远是空的，等于功能关闭。
+     */
+    private suspend fun yieldWatch() {
+        while (true) {
+            val session = auth.session.value
+            if (session == null || uiForeground) {
+                // Zoom 自己在前台时悦马星空必然不在；规则和实际状态一起归零，避免两边不同步。
+                if (yieldRules.update(null) || yielding) applyYield(false)
+                delay(1_000L)
+                continue
+            }
+            val granted = UsageAccess.granted(context)
+            val pkg = if (granted) currentForegroundPackage(UsageAccess.recentEvents(context, FG_EVENT_WINDOW_MS)) else null
+            if (yieldRules.update(pkg, granted) && yieldRules.yielded != yielding) {
+                applyYield(yieldRules.yielded)
+            }
+            delay(YIELD_POLL_MS)
+        }
+    }
+
+    private fun applyYield(on: Boolean) {
+        yielding = on
+        Diag.i(TAG, "yield -> $on")
+        controller.setBleYield(on)
     }
 
     private suspend fun attemptUnlock() {
@@ -551,6 +591,10 @@ class DigitalKeyEngine @Inject constructor(
         const val WASH_NOTIF_ID = 2300
         const val WASH_NOTIF_TIMEOUT_MS = 30 * 60_000L
         const val WASH_CHANNEL = "wash_mode"
+        /** 前台包名查询间隔；只在没有界面时跑。 */
+        const val YIELD_POLL_MS = 2_000L
+        /** 回看这么久内的前后台事件，足够覆盖两次查询之间的所有切换。 */
+        const val FG_EVENT_WINDOW_MS = 10_000L
     }
 }
 

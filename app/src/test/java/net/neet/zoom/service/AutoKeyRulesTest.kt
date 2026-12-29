@@ -110,4 +110,55 @@ class AutoKeyRulesTest {
             rules.walkAwayAction(snapshot(trunk = IovSignals.Door.OPEN)),
         )
     }
+
+    @Test
+    fun `链路从连上变为断开时触发走远锁车`() {
+        val rules = AutoKeyRules()
+        rules.onLinkState(connected = true, autoEnabled = false, yielding = false)
+        assertEquals(
+            LinkEdgeAction.WalkAway,
+            rules.onLinkState(connected = false, autoEnabled = true, yielding = false),
+        )
+    }
+
+    @Test
+    fun `链路连上时触发靠近解锁`() {
+        val rules = AutoKeyRules()
+        assertEquals(
+            LinkEdgeAction.Approach,
+            rules.onLinkState(connected = true, autoEnabled = true, yielding = false),
+        )
+    }
+
+    @Test
+    fun `为悦马星空让路而断开的链路不触发走远锁车`() {
+        val rules = AutoKeyRules()
+        rules.onLinkState(connected = true, autoEnabled = false, yielding = false)
+        assertEquals(
+            LinkEdgeAction.CancelUnlock,
+            rules.onLinkState(connected = false, autoEnabled = true, yielding = true),
+        )
+    }
+
+    @Test
+    fun `无感开闭锁关闭时链路变化只取消进行中的动作`() {
+        val rules = AutoKeyRules()
+        assertEquals(
+            LinkEdgeAction.CancelWalkAway,
+            rules.onLinkState(connected = true, autoEnabled = false, yielding = false),
+        )
+        assertEquals(
+            LinkEdgeAction.CancelUnlock,
+            rules.onLinkState(connected = false, autoEnabled = false, yielding = false),
+        )
+    }
+
+    @Test
+    fun `链路状态没变时什么都不做`() {
+        val rules = AutoKeyRules()
+        rules.onLinkState(connected = true, autoEnabled = true, yielding = false)
+        assertEquals(LinkEdgeAction.None, rules.onLinkState(connected = true, autoEnabled = true, yielding = false))
+        rules.onLinkState(connected = false, autoEnabled = true, yielding = false)
+        assertEquals(LinkEdgeAction.None, rules.onLinkState(connected = false, autoEnabled = true, yielding = false))
+    }
 }

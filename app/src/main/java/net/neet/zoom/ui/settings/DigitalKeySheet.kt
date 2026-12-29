@@ -23,6 +23,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import net.neet.zoom.core.blekey.BleLinkState
+import net.neet.zoom.data.UsageAccess
 import net.neet.zoom.core.designsystem.component.ZoomBottomSheet
 import net.neet.zoom.core.designsystem.component.ZoomButton
 import net.neet.zoom.core.designsystem.component.ZoomButtonStyle
@@ -55,6 +56,7 @@ fun DigitalKeySheet(
         (context.getSystemService(PowerManager::class.java))
             ?.isIgnoringBatteryOptimizations(context.packageName) == true
     }
+    val usageGranted = remember { UsageAccess.granted(context) }
     ZoomBottomSheet(onDismiss = onDismiss) {
         BasicText(
             "数字钥匙",
@@ -132,6 +134,24 @@ fun DigitalKeySheet(
                 text = "重新同步钥匙",
                 onClick = onRetryKey,
                 modifier = Modifier.weight(1f),
+            )
+        }
+        Spacer(Modifier.height(12.dp))
+        BasicText(
+            if (usageGranted) {
+                "悦马星空打开到前台时自动让出蓝牙 · 它退到后台后恢复"
+            } else {
+                "未授权使用情况访问 · 打开悦马星空时不会自动让出蓝牙，可能连不上车"
+            },
+            style = ZoomType.caption.copy(color = c.text3),
+        )
+        if (!usageGranted) {
+            Spacer(Modifier.height(10.dp))
+            ZoomButton(
+                text = "授权使用情况访问",
+                onClick = { UsageAccess.openSettings(context) },
+                modifier = Modifier.fillMaxWidth(),
+                style = ZoomButtonStyle.Secondary,
             )
         }
         Spacer(Modifier.height(12.dp))
